@@ -1,0 +1,296 @@
+#include "msc_transport.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cstring>
+#include <limits>
+#include <memory>
+
+#include <orbis/Usbd.h>
+#include <orbis/Sysmodule.h>
+
+namespace usbformatter {
+namespace {
+constexpr std::uint8_t kMassStorageClass = 0x08;
+constexpr std::uint8_t kScsiTransparent = 0x06;
+constexpr std::uint8_t kBulkOnlyProtocol = 0x50;
+constexpr std::uint8_t kGetMaxLun = 0xFE;
+constexpr std::uint8_t kRequestTypeClassInterfaceIn = 0xA1;
+constexpr std::uint32_t kCbwSignature = 0x43425355;
+constexpr std::uint32_t kCswSignature = 0x53425355;
+constexpr std::size_t kCbwSize = 31;
+constexpr std::size_t kCswSize = 13;
+constexpr std::uint8_t kIn = 0x80;
+constexpr std::uint8_t kOut = 0x00;
+
+std::uint32_t read_be32(const std::uint8_t* p) {
+    return (static_cast<std::uint32_t>(p[0]) << 24) |
+           (static_cast<std::uint32_t>(p[1]) << 16) |
+           (static_cast<std::uint32_t>(p[2]) << 8) | p[3];
+}
+void write_le32(std::uint8_t* p, std::uint32_t v) {
+    p[0] = static_cast<std::uint8_t>(v);
+    p[1] = static_cast<std::uint8_t>(v >> 8);
+    p[2] = static_cast<std::uint8_t>(v >> 16);
+    p[3] = static_cast<std::uint8_t>(v >> 24);
+}
+std::uint32_t read_le32(const std::uint8_t* p) {
+    return static_cast<std::uint32_t>(p[0]) |
+           (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16) |
+           (static_cast<std::uint32_t>(p[3]) << 24);
+}
+std::string trim_field(const std::uint8_t* p, std::size_t n) {
+    std::size_t begin = 0, end = n;
+    while (begin < end && p[begin] == ' ') ++begin;
+    while (end > begin && (p[end - 1] == ' ' || p[end - 1] == 0)) --end;
+    return std::string(reinterpret_cast<const char*>(p + begin), end - begin);
+}
+} // namespace
+
+struct UsbMassStorage::Impl {
+    libusb_device_handle* handle{nullptr};
+    std::uint8_t ep_in{0}, ep_out{0}, lun{0};
+    int interface_number{-1};
+    std::uint32_t tag{1};
+    UsbMassStorageInfo info;
+    bool initialized{false};
+    bool claimed{false};
+
+    bool transfer(std::uint8_t ep, std::uint8_t* data, int length, std::string& error) {
+        int actual = 0;
+        const int rc = sceUsbdBulkTransfer(handle, ep, data, length, &actual, 10000);
+        if (rc < 0 || actual != length) {
+            error = "USB bulk transfer failed (rc=" + std::to_string(rc) +
+                    ", bytes=" + std::to_string(actual) + "/" +
+                    std::to_string(length) + ").";
+            return false;
+        }
+        return true;
+    }
+
+    bool command(const std::uint8_t* cdb, std::uint8_t cdb_len,
+                 std::uint8_t direction, std::uint8_t* data,
+                 std::uint32_t data_len, std::string& error) {
+        if (!handle || cdb_len == 0 || cdb_len > 16) {
+            error = "USB Mass Storage command is not initialized.";
+            return false;
+        }
+
+        std::array<std::uint8_t, kCbwSize> cbw{};
+        write_le32(cbw.data(), kCbwSignature);
+        const std::uint32_t current_tag = tag++;
+        write_le32(cbw.data() + 4, current_tag);
+        write_le32(cbw.data() + 8, data_len);
+        cbw[12] = direction;
+        cbw[13] = lun;
+        cbw[14] = cdb_len;
+        std::memcpy(cbw.data() + 15, cdb, cdb_len);
+
+        if (!transfer(ep_out, cbw.data(), static_cast<int>(cbw.size()), error))
+            return false;
+        if (data_len > 0 && !transfer(direction == kIn ? ep_in : ep_out,
+                                      data, static_cast<int>(data_len), error))
+            return false;
+
+        std::array<std::uint8_t, kCswSize> csw{};
+        if (!transfer(ep_in, csw.data(), static_cast<int>(csw.size()), error))
+            return false;
+        if (read_le32(csw.data()) != kCswSignature ||
+            read_le32(csw.data() + 4) != current_tag || csw[12] != 0) {
+            error = "USB device rejected a SCSI command (invalid status or tag).";
+            return false;
+        }
+        return true;
+    }
+
+    bool read_capacity(std::string& error) {
+        std::array<std::uint8_t, 10> cdb{};
+        std::array<std::uint8_t, 8> response{};
+        cdb[0] = 0x25; // READ CAPACITY(10)
+        if (!command(cdb.data(), 10, kIn, response.data(), response.size(), error))
+            return false;
+        const std::uint32_t last_lba = read_be32(response.data());
+        const std::uint32_t block_size = read_be32(response.data() + 4);
+        if (block_size != 512 && block_size != 4096) {
+            error = "Unsupported USB logical sector size.";
+            return false;
+        }
+        if (last_lba == 0xffffffffu) {
+            error = "USB device requires READ CAPACITY(16), not supported by this backend yet.";
+            return false;
+        }
+        info.sector_size = block_size;
+        info.sector_count = static_cast<std::uint64_t>(last_lba) + 1;
+        return true;
+    }
+};
+
+UsbMassStorage::UsbMassStorage() : impl_(new Impl()) {}
+UsbMassStorage::~UsbMassStorage() { close(); delete impl_; }
+
+bool UsbMassStorage::open_first_device(std::string& error) {
+    close();
+    const int load = sceSysmoduleLoadModule(ORBIS_SYSMODULE_USBD);
+    if (load < 0) {
+        error = "Could not load libSceUsbd.";
+        return false;
+    }
+    if (sceUsbdInit() < 0) {
+        error = "Could not initialize USB service.";
+        return false;
+    }
+    impl_->initialized = true;
+
+    libusb_device** list = nullptr;
+    const int count = sceUsbdGetDeviceList(&list);
+    if (count < 0 || !list) {
+        error = "Could not enumerate USB devices.";
+        close();
+        return false;
+    }
+
+    bool found = false;
+    for (int i = 0; i < count && !found; ++i) {
+        libusb_device_descriptor desc{};
+        if (sceUsbdGetDeviceDescriptor(list[i], &desc) < 0) continue;
+
+        libusb_config_descriptor* config = nullptr;
+        if (sceUsbdGetActiveConfigDescriptor(list[i], &config) < 0 || !config)
+            continue;
+
+        for (std::uint8_t ix = 0; ix < config->bNumInterfaces && !found; ++ix) {
+            const auto& iface = config->interface[ix];
+            for (int alt = 0; alt < iface.num_altsetting && !found; ++alt) {
+                const auto& setting = iface.altsetting[alt];
+                if (setting.bInterfaceClass != kMassStorageClass ||
+                    (setting.bInterfaceSubClass != 0x01 &&
+                     setting.bInterfaceSubClass != kScsiTransparent) ||
+                    setting.bInterfaceProtocol != kBulkOnlyProtocol)
+                    continue;
+
+                std::uint8_t in_ep = 0, out_ep = 0;
+                for (std::uint8_t e = 0; e < setting.bNumEndpoints; ++e) {
+                    const auto& endpoint = setting.endpoint[e];
+                    if ((endpoint.bmAttributes & 0x03) != 0x02) continue;
+                    if (endpoint.bEndpointAddress & 0x80) in_ep = endpoint.bEndpointAddress;
+                    else out_ep = endpoint.bEndpointAddress;
+                }
+                if (!in_ep || !out_ep) continue;
+
+                libusb_device_handle* handle = nullptr;
+                if (sceUsbdOpen(list[i], &handle) < 0 || !handle) continue;
+                if (sceUsbdClaimInterface(handle, setting.bInterfaceNumber) < 0) {
+                    sceUsbdClose(handle);
+                    continue;
+                }
+
+                impl_->handle = handle;
+                impl_->ep_in = in_ep;
+                impl_->ep_out = out_ep;
+                impl_->interface_number = setting.bInterfaceNumber;
+                impl_->info.vendor_id = desc.idVendor;
+                impl_->info.product_id = desc.idProduct;
+                impl_->claimed = true;
+
+                std::uint8_t max_lun = 0;
+                const int lun_rc = sceUsbdControlTransfer(
+                    handle, kRequestTypeClassInterfaceIn, kGetMaxLun,
+                    0, setting.bInterfaceNumber, &max_lun, 1, 1000);
+                impl_->lun = lun_rc < 0 ? 0 : max_lun;
+                found = true;
+            }
+        }
+        sceUsbdFreeConfigDescriptor(config);
+    }
+    sceUsbdFreeDeviceList(list);
+
+    if (!found) {
+        error = "No compatible USB Mass Storage device was found.";
+        close();
+        return false;
+    }
+
+    if (!impl_->read_capacity(error)) {
+        close();
+        return false;
+    }
+    return true;
+}
+
+void UsbMassStorage::close() {
+    if (!impl_) return;
+    if (impl_->handle) {
+        if (impl_->claimed)
+            sceUsbdReleaseInterface(impl_->handle, impl_->interface_number);
+        sceUsbdClose(impl_->handle);
+    }
+    impl_->handle = nullptr;
+    impl_->claimed = false;
+    impl_->interface_number = -1;
+    impl_->ep_in = impl_->ep_out = impl_->lun = 0;
+    if (impl_->initialized) sceUsbdExit();
+    impl_->initialized = false;
+}
+
+bool UsbMassStorage::is_open() const { return impl_ && impl_->handle; }
+const UsbMassStorageInfo& UsbMassStorage::info() const { return impl_->info; }
+
+bool UsbMassStorage::read_sectors(std::uint64_t lba, std::uint32_t count,
+                                  std::vector<std::uint8_t>& output,
+                                  std::string& error) {
+    if (!is_open() || count == 0 || lba > 0xffffffffull ||
+        count > 0xffff || lba + count > impl_->info.sector_count) {
+        error = "Read request is outside the USB device bounds.";
+        return false;
+    }
+    const std::uint64_t bytes64 = static_cast<std::uint64_t>(count) * impl_->info.sector_size;
+    if (bytes64 > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+        error = "Read request is too large.";
+        return false;
+    }
+    output.resize(static_cast<std::size_t>(bytes64));
+    std::array<std::uint8_t, 10> cdb{};
+    cdb[0] = 0x28; // READ(10)
+    cdb[2] = static_cast<std::uint8_t>(lba >> 24);
+    cdb[3] = static_cast<std::uint8_t>(lba >> 16);
+    cdb[4] = static_cast<std::uint8_t>(lba >> 8);
+    cdb[5] = static_cast<std::uint8_t>(lba);
+    cdb[7] = static_cast<std::uint8_t>(count >> 8);
+    cdb[8] = static_cast<std::uint8_t>(count);
+    return impl_->command(cdb.data(), 10, kIn, output.data(),
+                          static_cast<std::uint32_t>(bytes64), error);
+}
+
+bool UsbMassStorage::write_sectors(std::uint64_t lba, std::uint32_t count,
+                                   const std::uint8_t* input, std::string& error) {
+    if (!is_open() || !input || count == 0 || lba > 0xffffffffull ||
+        count > 0xffff || lba + count > impl_->info.sector_count) {
+        error = "Write request is outside the USB device bounds.";
+        return false;
+    }
+    const std::uint64_t bytes64 = static_cast<std::uint64_t>(count) * impl_->info.sector_size;
+    if (bytes64 > static_cast<std::uint64_t>(std::numeric_limits<int>::max())) {
+        error = "Write request is too large.";
+        return false;
+    }
+    std::array<std::uint8_t, 10> cdb{};
+    cdb[0] = 0x2A; // WRITE(10)
+    cdb[2] = static_cast<std::uint8_t>(lba >> 24);
+    cdb[3] = static_cast<std::uint8_t>(lba >> 16);
+    cdb[4] = static_cast<std::uint8_t>(lba >> 8);
+    cdb[5] = static_cast<std::uint8_t>(lba);
+    cdb[7] = static_cast<std::uint8_t>(count >> 8);
+    cdb[8] = static_cast<std::uint8_t>(count);
+    return impl_->command(cdb.data(), 10, kOut,
+                          const_cast<std::uint8_t*>(input),
+                          static_cast<std::uint32_t>(bytes64), error);
+}
+
+bool UsbMassStorage::synchronize(std::string& error) {
+    std::array<std::uint8_t, 10> cdb{};
+    cdb[0] = 0x35; // SYNCHRONIZE CACHE(10)
+    return impl_->command(cdb.data(), 10, kOut, nullptr, 0, error);
+}
+
+} // namespace usbformatter
