@@ -1,0 +1,20 @@
+name: Partition Engine CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile partition engine tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -Isrc \
+            src/partition_layout.cpp tests/partition_layout_test.cpp \
+            -o partition_layout_test
+      - name: Run tests
+        run: ./partition_layout_test
