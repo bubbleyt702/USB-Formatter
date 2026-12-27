@@ -14,44 +14,32 @@ on:
 
 jobs:
   compile-usb-transport:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install LLVM 18
-        uses: gentoo-root/install-llvm-action@abb6cec0ec431e834bc5e5090ea39a2d1d63a4c6
-        with:
-          version: 18
-          directory: ${{ runner.tool_cache }}/llvm
+      - name: Install Ubuntu LLVM 18 and C++ headers
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes clang-18 libc++-18-dev libc++abi-18-dev curl
+          test -f /usr/lib/llvm-18/include/c++/v1/cstdint
 
       - name: Download pinned OpenOrbis SDK
         shell: bash
         run: |
           set -euo pipefail
-          curl --fail --location --retry 3 \
-            https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz \
-            --output /tmp/openorbis-sdk.tar.gz
+          curl --fail --location --retry 3 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz --output /tmp/openorbis-sdk.tar.gz
           echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  /tmp/openorbis-sdk.tar.gz" | sha256sum --check
           mkdir -p "$HOME/OpenOrbisSDK"
           tar -xzf /tmp/openorbis-sdk.tar.gz -C "$HOME/OpenOrbisSDK"
           echo "OO_PS4_TOOLCHAIN=$HOME/OpenOrbisSDK" >> "$GITHUB_ENV"
 
-      - name: Install LLVM compatibility library
-        run: |
-          sudo apt-get update
-          sudo apt-get install --yes libtinfo5 libc++-14-dev libc++abi-14-dev
-          test -f /usr/lib/llvm-14/include/c++/v1/cstdint
-
       - name: Compile USB transport for PS4 target
         shell: bash
         run: |
           set -euo pipefail
-          clang++ --version
-          clang++ -target x86_64-scei-ps4 -stdlib=libc++ -std=c++17 -Wall -Wextra \
-            -isystem /usr/lib/llvm-14/include/c++/v1 \\
-            -I "$OO_PS4_TOOLCHAIN/include" \\
-            -I "$OO_PS4_TOOLCHAIN/include/orbis/_types" \
-            -Isrc \
-            -c src/usb/msc_transport.cpp \
-            -o /tmp/msc_transport.o
+          clang++-18 --version
+          clang++-18 -target x86_64-scei-ps4 -stdlib=libc++ -std=c++17 -Wall -Wextra -isystem /usr/lib/llvm-18/include/c++/v1 -I "$OO_PS4_TOOLCHAIN/include" -I "$OO_PS4_TOOLCHAIN/include/orbis/_types" -Isrc -c src/usb/msc_transport.cpp -o /tmp/msc_transport.o
           test -s /tmp/msc_transport.o
