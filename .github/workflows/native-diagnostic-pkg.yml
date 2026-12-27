@@ -1,0 +1,62 @@
+name: USB-Formatter Native Diagnostic PKG
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "src/usb/**"
+      - "Makefile"
+      - "tools/make_icon.py"
+      - ".github/workflows/native-diagnostic-pkg.yml"
+  pull_request:
+    paths:
+      - "app/**"
+      - "src/usb/**"
+      - "Makefile"
+      - "tools/make_icon.py"
+      - ".github/workflows/native-diagnostic-pkg.yml"
+  workflow_dispatch:
+
+jobs:
+  build-diagnostic-pkg:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang-18 lld-18 make python3 curl
+
+      - name: Download and verify OpenOrbis SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 3 https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.4/toolchain-llvm-18.tar.gz --output /tmp/openorbis-sdk.tar.gz
+          echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  /tmp/openorbis-sdk.tar.gz" | sha256sum --check
+          mkdir -p "$HOME/OpenOrbisSDK"
+          tar -xzf /tmp/openorbis-sdk.tar.gz -C "$HOME/OpenOrbisSDK"
+          SDK_ROOT="$(find "$HOME/OpenOrbisSDK" -type f -name link.x -printf '%h\n' -quit)"
+          test -n "$SDK_ROOT"
+          test -x "$SDK_ROOT/bin/linux/create-fself"
+          test -x "$SDK_ROOT/bin/linux/create-gp4"
+          test -x "$SDK_ROOT/bin/linux/PkgTool.Core"
+          echo "OO_PS4_TOOLCHAIN=$SDK_ROOT" >> "$GITHUB_ENV"
+
+      - name: Build native PS4 diagnostic PKG
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="/usr/lib/llvm-18/bin:$PATH"
+          make
+          test -s IV0000-UFRM00001_00-USBFORMATDIAG000.pkg
+          file IV0000-UFRM00001_00-USBFORMATDIAG000.pkg
+
+      - name: Upload installable diagnostic PKG
+        uses: actions/upload-artifact@v4
+        with:
+          name: USB-Formatter-Phase2-Diagnostics-PKG
+          path: IV0000-UFRM00001_00-USBFORMATDIAG000.pkg
+          if-no-files-found: error
+          retention-days: 14
