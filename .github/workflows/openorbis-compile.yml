@@ -18,13 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Ubuntu LLVM 18 and C++ headers
+      - name: Install Ubuntu LLVM 18
         shell: bash
         run: |
           set -euo pipefail
           sudo apt-get update
-          sudo apt-get install --yes clang-18 libc++-18-dev libc++abi-18-dev curl
-          test -f /usr/lib/llvm-18/include/c++/v1/cstdint
+          sudo apt-get install --yes clang-18 curl
 
       - name: Download pinned OpenOrbis SDK
         shell: bash
@@ -34,6 +33,7 @@ jobs:
           echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  /tmp/openorbis-sdk.tar.gz" | sha256sum --check
           mkdir -p "$HOME/OpenOrbisSDK"
           tar -xzf /tmp/openorbis-sdk.tar.gz -C "$HOME/OpenOrbisSDK"
+          test -f "$HOME/OpenOrbisSDK/include/c++/v1/cstdint"
           echo "OO_PS4_TOOLCHAIN=$HOME/OpenOrbisSDK" >> "$GITHUB_ENV"
 
       - name: Compile USB transport for PS4 target
@@ -41,5 +41,5 @@ jobs:
         run: |
           set -euo pipefail
           clang++-18 --version
-          clang++-18 -target x86_64-scei-ps4 -stdlib=libc++ -std=c++17 -Wall -Wextra -isystem /usr/lib/llvm-18/include/c++/v1 -I "$OO_PS4_TOOLCHAIN/include" -I "$OO_PS4_TOOLCHAIN/include/orbis/_types" -Isrc -c src/usb/msc_transport.cpp -o /tmp/msc_transport.o
+          clang++-18 -target x86_64-scei-ps4 -nostdinc++ -isystem "$OO_PS4_TOOLCHAIN/include/c++/v1" -std=c++17 -Wall -Wextra -I "$OO_PS4_TOOLCHAIN/include" -I "$OO_PS4_TOOLCHAIN/include/orbis/_types" -Isrc -c src/usb/msc_transport.cpp -o /tmp/msc_transport.o
           test -s /tmp/msc_transport.o
