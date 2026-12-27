@@ -13,6 +13,7 @@ int main() {
     selected.bus_number = 1;
     selected.device_address = 4;
     selected.interface_number = 2;
+    selected.lun = 1;
     selected.serial_number = "SERIAL-A";
 
     UsbMassStorageInfo same = selected;
@@ -31,6 +32,10 @@ int main() {
 
     same = selected;
     same.product_id++;
+    assert(!same_usb_device_identity(selected, same));
+
+    same = selected;
+    same.lun = 0;
     assert(!same_usb_device_identity(selected, same));
 
     selected.serial_number.clear();
