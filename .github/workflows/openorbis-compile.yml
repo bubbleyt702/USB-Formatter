@@ -39,7 +39,8 @@ jobs:
       - name: Install LLVM compatibility library
         run: |
           sudo apt-get update
-          sudo apt-get install --yes libtinfo5 libc++-dev libc++abi-dev
+          sudo apt-get install --yes libtinfo5 libc++-14-dev libc++abi-14-dev
+          test -f /usr/lib/llvm-14/include/c++/v1/cstdint
 
       - name: Compile USB transport for PS4 target
         shell: bash
@@ -47,7 +48,8 @@ jobs:
           set -euo pipefail
           clang++ --version
           clang++ -target x86_64-scei-ps4 -stdlib=libc++ -std=c++17 -Wall -Wextra \
-            -I "$OO_PS4_TOOLCHAIN/include" \
+            -isystem /usr/lib/llvm-14/include/c++/v1 \\
+            -I "$OO_PS4_TOOLCHAIN/include" \\
             -I "$OO_PS4_TOOLCHAIN/include/orbis/_types" \
             -Isrc \
             -c src/usb/msc_transport.cpp \
