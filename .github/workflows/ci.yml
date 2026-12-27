@@ -24,7 +24,7 @@ jobs:
             tests/usb_identity_test.cpp -o usb_identity_test
       - name: Run USB identity tests
         run: ./usb_identity_test
-              - name: FAT32 tests
+      - name: FAT32 tests
         run: |
           g++ -std=c++17 -Wall -Wextra -Werror -Isrc src/fat32.cpp tests/fat32_test.cpp -o fat32_test
           ./fat32_test fat32.img
