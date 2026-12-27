@@ -1,4 +1,7 @@
+#define _POSIX_C_SOURCE 200809L
 #include <time.h>
+
+extern "C" int nanosleep(const struct timespec*, struct timespec*);
 
 #include "msc_transport.hpp"
 
@@ -368,7 +371,7 @@ bool UsbMassStorage::open_device(const UsbMassStorageInfo& selected,
 
                 std::uint8_t in_ep = 0, out_ep = 0;
                 for (std::uint8_t e = 0; e < setting.bNumEndpoints; ++e) {
-                    const auto& endpoint = setting.endpoint[e];
+                    const auto& endpoint = reinterpret_cast<const UsbEndpointDescriptor*>(setting.endpoint)[e];
                     if ((endpoint.bmAttributes & 0x03) != 0x02) continue;
                     if (endpoint.bEndpointAddress & 0x80) in_ep = endpoint.bEndpointAddress;
                     else out_ep = endpoint.bEndpointAddress;
