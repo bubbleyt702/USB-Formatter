@@ -33,7 +33,7 @@ jobs:
           echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  /tmp/openorbis-sdk.tar.gz" | sha256sum --check
           mkdir -p "$HOME/OpenOrbisSDK"
           tar -xzf /tmp/openorbis-sdk.tar.gz -C "$HOME/OpenOrbisSDK"
-          SDK_ROOT="$(find "$HOME/OpenOrbisSDK" -type f -name link.x -printf '%h\\n' -quit)"
+          SDK_ROOT="$(find "$HOME/OpenOrbisSDK" -type f -name link.x -printf '%h\n' -quit)"
           if [ -z "$SDK_ROOT" ]; then
             echo "OpenOrbis SDK root not found; extracted files:"
             find "$HOME/OpenOrbisSDK" -maxdepth 3 -type f | head -80
