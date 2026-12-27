@@ -15,7 +15,6 @@ CXXFLAGS    := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -nostdinc+
 -I $(TOOLCHAIN)/include/orbis/_types \
 -I src \
 -include stdlib.h \
--D_LIBCPP_HAS_NO_THREADS \
 -std=c++17 \
 -D_GNU_SOURCE \
 -U__FreeBSD__ \
