@@ -12,7 +12,7 @@ CXXFLAGS    := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -nostdinc+
 -isysroot $(TOOLCHAIN) \
 -isystem $(TOOLCHAIN)/include/c++/v1 \
 -isystem $(TOOLCHAIN)/include \
--I $(TOOLCHAIN)/include/orbis/_types \
+-idirafter $(TOOLCHAIN)/include/orbis/_types \
 -I src \
 -include stdlib.h \
 -std=c++17 \
