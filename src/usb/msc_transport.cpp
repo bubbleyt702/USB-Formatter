@@ -449,7 +449,18 @@ bool UsbMassStorage::enumerate_devices(
                     candidate.product = read_usb_string(handle, desc.iProduct);
                     candidate.serial_number = read_usb_string(handle, desc.iSerialNumber);
                 }
-                devices.push_back(std::move(candidate));
+                std::uint8_t max_lun = 0;
+                if (opened) {
+                    const int lun_rc = sceUsbdControlTransfer(
+                        handle, kRequestTypeClassInterfaceIn, kGetMaxLun,
+                        0, setting.bInterfaceNumber, &max_lun, 1, 1000);
+                    if (lun_rc < 0 || max_lun > 15) max_lun = 0;
+                }
+                for (std::uint8_t lun = 0; lun <= max_lun; ++lun) {
+                    UsbMassStorageInfo logical_unit = candidate;
+                    logical_unit.lun = lun;
+                    devices.push_back(std::move(logical_unit));
+                }
                 added_interface = true;
             }
         }
@@ -544,6 +555,7 @@ bool UsbMassStorage::open_device(const UsbMassStorageInfo& selected,
                 impl_->info.bus_number = sceUsbdGetBusNumber(list[i]);
                 impl_->info.device_address = sceUsbdGetDeviceAddress(list[i]);
                 impl_->info.interface_number = setting.bInterfaceNumber;
+                impl_->info.lun = selected.lun;
                 impl_->info.manufacturer = read_usb_string(handle, desc.iManufacturer);
                 impl_->info.product = read_usb_string(handle, desc.iProduct);
                 impl_->info.serial_number = read_usb_string(handle, desc.iSerialNumber);
@@ -564,9 +576,17 @@ bool UsbMassStorage::open_device(const UsbMassStorageInfo& selected,
                 const int lun_rc = sceUsbdControlTransfer(
                     handle, kRequestTypeClassInterfaceIn, kGetMaxLun,
                     0, setting.bInterfaceNumber, &max_lun, 1, 1000);
-                impl_->lun = lun_rc < 0 ? 0 : max_lun;
-                // This first implementation exposes LUN 0 only.
-                impl_->lun = 0;
+                if (lun_rc < 0 || max_lun > 15) max_lun = 0;
+                if (selected.lun > max_lun) {
+                    error = "The selected logical unit is no longer available.";
+                    sceUsbdReleaseInterface(handle, impl_->interface_number);
+                    sceUsbdClose(handle);
+                    impl_->handle = nullptr;
+                    impl_->claimed = false;
+                    impl_->interface_number = -1;
+                    break;
+                }
+                impl_->lun = selected.lun;
                 found = true;
             }
         }
