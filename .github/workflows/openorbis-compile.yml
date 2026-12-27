@@ -25,7 +25,7 @@ jobs:
           sudo apt-get update
           sudo apt-get install --yes clang-18 curl
 
-      - name: Download pinned OpenOrbis SDK
+      - name: Download and locate OpenOrbis SDK
         shell: bash
         run: |
           set -euo pipefail
@@ -33,13 +33,21 @@ jobs:
           echo "3c7cd5bb593ca74fa1c13fd59f3938dc0fc07985167f7275063019e63abe4526  /tmp/openorbis-sdk.tar.gz" | sha256sum --check
           mkdir -p "$HOME/OpenOrbisSDK"
           tar -xzf /tmp/openorbis-sdk.tar.gz -C "$HOME/OpenOrbisSDK"
-          test -f "$HOME/OpenOrbisSDK/include/c++/v1/cstdint"
-          echo "OO_PS4_TOOLCHAIN=$HOME/OpenOrbisSDK" >> "$GITHUB_ENV"
+          SDK_ROOT="$(find "$HOME/OpenOrbisSDK" -type f -name link.x -printf '%h\n' -quit)"
+          if [ -z "$SDK_ROOT" ]; then
+            echo "OpenOrbis SDK root not found; extracted files:"
+            find "$HOME/OpenOrbisSDK" -maxdepth 3 -type f | head -80
+            exit 1
+          fi
+          test -f "$SDK_ROOT/include/c++/v1/cstdint"
+          test -f "$SDK_ROOT/include/orbis/Usbd.h"
+          echo "OO_PS4_TOOLCHAIN=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "Using OpenOrbis SDK at: $SDK_ROOT"
 
       - name: Compile USB transport for PS4 target
         shell: bash
         run: |
           set -euo pipefail
           clang++-18 --version
-          clang++-18 -target x86_64-scei-ps4 -nostdinc++ -isystem "$OO_PS4_TOOLCHAIN/include/c++/v1" -std=c++17 -Wall -Wextra -I "$OO_PS4_TOOLCHAIN/include" -I "$OO_PS4_TOOLCHAIN/include/orbis/_types" -Isrc -c src/usb/msc_transport.cpp -o /tmp/msc_transport.o
+          clang++-18 --target=x86_64-pc-freebsd12-elf -fPIC -nostdinc++ -isystem "$OO_PS4_TOOLCHAIN/include/c++/v1" -isysroot "$OO_PS4_TOOLCHAIN" -std=c++17 -Wall -Wextra -I "$OO_PS4_TOOLCHAIN/include" -I "$OO_PS4_TOOLCHAIN/include/orbis/_types" -Isrc -c src/usb/msc_transport.cpp -o /tmp/msc_transport.o
           test -s /tmp/msc_transport.o
