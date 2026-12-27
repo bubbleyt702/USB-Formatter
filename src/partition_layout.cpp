@@ -4,6 +4,8 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <random>
+#include <utility>
 
 namespace usbformatter {
 namespace {
@@ -27,14 +29,53 @@ constexpr std::array<std::uint8_t, 16> kMicrosoftBasicDataGuid{
     0xa2,0xa0,0xd0,0xeb,0xe5,0xb9,0x33,0x44,
     0x87,0xc0,0x68,0xb6,0xb7,0x26,0x99,0xc7
 };
-constexpr std::array<std::uint8_t, 16> kDiskGuid{
-    0x71,0x9d,0x4a,0x82,0x36,0x7c,0x4b,0x4e,
-    0x9a,0x11,0x52,0x5a,0x55,0x46,0x4d,0x42
-};
-constexpr std::array<std::uint8_t, 16> kPartitionGuid{
-    0x31,0x9d,0x4a,0x82,0x36,0x7c,0x4b,0x4e,
-    0x9a,0x11,0x52,0x5a,0x55,0x46,0x4d,0x42
-};
+
+std::array<std::uint8_t, 16> make_guid() {
+    std::array<std::uint8_t, 16> g{};
+    std::random_device rd;
+    for (auto& byte : g) byte = static_cast<std::uint8_t>(rd());
+    // RFC 4122 version 4 and variant bits, before GPT mixed-endian encoding.
+    g[6] = static_cast<std::uint8_t>((g[6] & 0x0f) | 0x40);
+    g[8] = static_cast<std::uint8_t>((g[8] & 0x3f) | 0x80);
+    std::swap(g[0], g[3]); std::swap(g[1], g[2]); std::swap(g[4], g[5]);
+    return g;
+}
+
+bool append_utf16_label(const std::string& utf8, std::vector<std::uint8_t>& entries) {
+    std::size_t i = 0, units = 0;
+    while (i < utf8.size()) {
+        const auto c0 = static_cast<std::uint8_t>(utf8[i]);
+        std::uint32_t cp = 0;
+        std::size_t count = 0;
+        if (c0 <= 0x7f) { cp = c0; count = 1; }
+        else if (c0 >= 0xc2 && c0 <= 0xdf) { cp = c0 & 0x1f; count = 2; }
+        else if (c0 >= 0xe0 && c0 <= 0xef) { cp = c0 & 0x0f; count = 3; }
+        else if (c0 >= 0xf0 && c0 <= 0xf4) { cp = c0 & 0x07; count = 4; }
+        else return false;
+        if (i + count > utf8.size()) return false;
+        for (std::size_t j = 1; j < count; ++j) {
+            const auto cx = static_cast<std::uint8_t>(utf8[i + j]);
+            if ((cx & 0xc0) != 0x80) return false;
+            cp = (cp << 6) | (cx & 0x3f);
+        }
+        if ((count == 2 && cp < 0x80) || (count == 3 && cp < 0x800) ||
+            (count == 4 && cp < 0x10000) || cp > 0x10ffff ||
+            (cp >= 0xd800 && cp <= 0xdfff)) return false;
+        const std::size_t needed = cp <= 0xffff ? 1 : 2;
+        if (units + needed > 36) return false;
+        if (needed == 1) {
+            put16(entries, 56 + units * 2, static_cast<std::uint16_t>(cp));
+            ++units;
+        } else {
+            cp -= 0x10000;
+            put16(entries, 56 + units * 2, static_cast<std::uint16_t>(0xd800 + (cp >> 10)));
+            put16(entries, 56 + (units + 1) * 2, static_cast<std::uint16_t>(0xdc00 + (cp & 0x3ff)));
+            units += 2;
+        }
+        i += count;
+    }
+    return true;
+}
 
 LayoutResult fail(const char* message) {
     LayoutResult r;
@@ -59,26 +100,14 @@ LayoutResult build_partition_layout(const PartitionRequest& q) {
         return fail("Only 512-byte and 4096-byte logical sectors are supported.");
     if (q.total_sectors < 4096)
         return fail("The device is too small for a supported partition layout.");
-    if (q.start_lba < 34 || q.start_lba >= q.total_sectors - 1)
-        return fail("Invalid partition start LBA.");
-
-    const std::uint64_t backup_reserve =
-        q.scheme == PartitionScheme::Gpt ? 33 : 1;
-    if (q.total_sectors <= q.start_lba + backup_reserve)
-        return fail("The requested partition does not fit on the device.");
-
-    const std::uint64_t end_lba = q.total_sectors - backup_reserve - 1;
-    if (end_lba < q.start_lba)
-        return fail("Invalid partition bounds.");
-
     LayoutResult out;
-    out.ok = true;
-    out.partition_start = q.start_lba;
-    out.partition_sectors = end_lba - q.start_lba + 1;
-
     if (q.scheme == PartitionScheme::Mbr) {
+        if (q.start_lba < 1 || q.start_lba >= q.total_sectors - 1)
+            return fail("Invalid partition start LBA.");
+        const std::uint64_t end_lba = q.total_sectors - 2;
+        const std::uint64_t sectors = end_lba - q.start_lba + 1;
         if (q.start_lba > std::numeric_limits<std::uint32_t>::max() ||
-            out.partition_sectors > std::numeric_limits<std::uint32_t>::max())
+            sectors > std::numeric_limits<std::uint32_t>::max())
             return fail("MBR cannot represent this device layout; choose GPT.");
 
         std::vector<std::uint8_t> mbr(q.sector_size, 0);
@@ -88,11 +117,17 @@ LayoutResult build_partition_layout(const PartitionRequest& q) {
         mbr[p + 4] = q.filesystem == Filesystem::ExFat ? 0x07 : 0x0c;
         mbr[p + 5] = 0xff; mbr[p + 6] = 0xff; mbr[p + 7] = 0xff;
         put32(mbr, p + 8, static_cast<std::uint32_t>(q.start_lba));
-        put32(mbr, p + 12, static_cast<std::uint32_t>(out.partition_sectors));
+        put32(mbr, p + 12, static_cast<std::uint32_t>(sectors));
         mbr[510] = 0x55; mbr[511] = 0xaa;
+        out.ok = true;
+        out.partition_start = q.start_lba;
+        out.partition_sectors = sectors;
         out.writes.push_back({0, std::move(mbr)});
         return out;
     }
+
+    if (q.scheme != PartitionScheme::Gpt)
+        return fail("Unsupported partition scheme.");
 
     constexpr std::uint32_t entry_count = 128;
     constexpr std::uint32_t entry_size = 128;
@@ -101,25 +136,26 @@ LayoutResult build_partition_layout(const PartitionRequest& q) {
         (entries_bytes + q.sector_size - 1) / q.sector_size;
     const std::uint64_t primary_entries_lba = 2;
     const std::uint64_t backup_header_lba = q.total_sectors - 1;
+    if (q.total_sectors <= entries_sectors + 2)
+        return fail("The device is too small for GPT metadata.");
     const std::uint64_t backup_entries_lba = backup_header_lba - entries_sectors;
     const std::uint64_t first_usable = 2 + entries_sectors;
     const std::uint64_t last_usable = backup_entries_lba - 1;
-
-    if (q.start_lba < first_usable || end_lba > last_usable)
-        return fail("Partition bounds overlap GPT metadata.");
+    if (q.start_lba < first_usable || q.start_lba > last_usable)
+        return fail("Invalid partition start LBA or GPT metadata overlap.");
+    const std::uint64_t end_lba = last_usable;
 
     std::vector<std::uint8_t> entries(entries_sectors * q.sector_size, 0);
     put_guid(entries, 0, kMicrosoftBasicDataGuid);
-    put_guid(entries, 16, kPartitionGuid);
+    put_guid(entries, 16, make_guid());
     put64(entries, 32, q.start_lba);
     put64(entries, 40, end_lba);
     put64(entries, 48, 0);
-    const std::string name = q.label.substr(0, 36);
-    for (std::size_t i = 0; i < name.size(); ++i)
-        put16(entries, 56 + i * 2, static_cast<std::uint16_t>(
-            static_cast<unsigned char>(name[i])));
+    if (!append_utf16_label(q.label, entries))
+        return fail("The GPT volume label must be valid UTF-8 and no longer than 36 UTF-16 code units.");
 
     const std::uint32_t entries_crc = crc32(entries.data(), entries_bytes);
+    const auto disk_guid = make_guid();
     auto make_header = [&](std::uint64_t current, std::uint64_t backup,
                            std::uint64_t entries_lba) {
         std::vector<std::uint8_t> h(q.sector_size, 0);
@@ -130,7 +166,7 @@ LayoutResult build_partition_layout(const PartitionRequest& q) {
         put64(h, 32, backup);
         put64(h, 40, first_usable);
         put64(h, 48, last_usable);
-        put_guid(h, 56, kDiskGuid);
+        put_guid(h, 56, disk_guid);
         put64(h, 72, entries_lba);
         put32(h, 80, entry_count);
         put32(h, 84, entry_size);
@@ -149,6 +185,9 @@ LayoutResult build_partition_layout(const PartitionRequest& q) {
         std::min<std::uint64_t>(q.total_sectors - 1, 0xffffffffu)));
     protective[510] = 0x55; protective[511] = 0xaa;
 
+    out.ok = true;
+    out.partition_start = q.start_lba;
+    out.partition_sectors = end_lba - q.start_lba + 1;
     out.writes.push_back({0, std::move(protective)});
     out.writes.push_back({1, make_header(1, backup_header_lba, primary_entries_lba)});
     out.writes.push_back({primary_entries_lba, entries});
