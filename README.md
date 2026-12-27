@@ -27,15 +27,15 @@ These are project goals, not claims that the features are already implemented.
 |---|---|
 | MBR/GPT layout generator | Implemented; host tests exist |
 | Partition-layout CI | Implemented |
-| USB Mass Storage BOT transport | Initial implementation; not hardware-validated |
+| USB Mass Storage BOT transport | Implemented; not hardware-validated |
 | USB device enumeration | Implemented for compatible mass-storage interfaces; not hardware-validated |
 | Explicit device selection | API added; GUI selector not implemented |
-| USB identity query | USB descriptors and SCSI INQUIRY added |
+| USB identity query | USB descriptors, SCSI INQUIRY, and LUN identity added |
 | Connection/identity re-check | Added before sector I/O; not hardware-validated |
 | BOT reset and endpoint-halt recovery | Implemented; not hardware-validated |
 | Automounter device matching and unmap request | Implemented in backend; PS4 runtime behavior not hardware-validated |
 | Raw sector writes | Deliberately disabled until automounter coordination is verified |
-| Multi-LUN support | LUN 0 only |
+| Multi-LUN support | Enumerates and selects LUNs 0–15 when reported; PS4 runtime validation pending |
 | PS4 USB transport build/test | Not yet verified with OpenOrbis or on console |
 | FAT32 filesystem creation | Not implemented |
 | exFAT filesystem creation | Not implemented |
@@ -47,7 +47,7 @@ These are project goals, not claims that the features are already implemented.
 ### Existing source files
 
 - `src/partition_layout.cpp` and `src/partition_layout.hpp` — build MBR/GPT partition metadata.
-- `src/usb/msc_transport.cpp` and `src/usb/msc_transport.hpp` — initial OpenOrbis `libSceUsbd` USB Mass Storage Bulk-Only Transport (BOT) implementation. It enumerates compatible USB mass-storage interfaces, exposes an explicit device-selection API, queries USB descriptors and SCSI INQUIRY identity, reads capacity, revalidates the selected device before sector I/O, and attempts BOT reset/endpoint-halt recovery after transport failures. Only LUN 0 and READ CAPACITY(10) devices are currently supported.
+- `src/usb/msc_transport.cpp` and `src/usb/msc_transport.hpp` — initial OpenOrbis `libSceUsbd` USB Mass Storage Bulk-Only Transport (BOT) implementation. It enumerates compatible USB mass-storage interfaces and logical units, exposes an explicit device/LUN selection API, queries USB descriptors and SCSI INQUIRY identity, reads capacity with 16-byte-command fallback for large devices, uses 10- or 16-byte sector commands as needed, revalidates the selected device before sector I/O, and attempts BOT reset/endpoint-halt recovery after transport failures. The backend now enumerates and selects BOT logical units (LUNs 0–15 when reported by the device), supports READ CAPACITY(10) with READ CAPACITY(16) fallback, and selects READ(10)/READ(16) commands according to the requested LBA range. Sector writes have corresponding WRITE(10)/WRITE(16) command construction but remain hard-disabled.
 - `tests/partition_layout_test.cpp` — host-side partition-layout regression tests.
 - `tests/usb_identity_test.cpp` — host-side USB selection identity tests.
 - `.github/workflows/ci.yml` — compiles and runs both host test programs on GitHub Actions.
@@ -78,7 +78,7 @@ These tests cover partition layout and USB identity matching only. They do **not
 Work is planned in the following order:
 
 1. **Stabilize the partition engine** — improve GPT metadata and GUID handling, validate labels and boundaries, and expand regression tests.
-2. **Complete USB device management** — enumeration, explicit selection, identity re-checks, and initial BOT recovery are implemented. Automounter device matching and unmap integration are implemented but not hardware-validated; broader SCSI/LUN support and real-device validation remain outstanding.
+2. **Complete USB device management** — enumeration, explicit selection, identity re-checks, and initial BOT recovery are implemented. Automounter device matching and unmap integration are implemented but not hardware-validated; additional SCSI command coverage and real-device validation remain outstanding.
 3. **Implement filesystem formatting** — integrate a suitable FAT32 formatter and evaluate exFAT implementation and licensing requirements.
 4. **Build the PS4 GUI** — create the Rufus-inspired device, partition, filesystem, label, cluster-size, confirmation, progress, and log interface.
 5. **Integrate the PS4 application** — connect the GUI and formatting components using the OpenOrbis toolchain.
