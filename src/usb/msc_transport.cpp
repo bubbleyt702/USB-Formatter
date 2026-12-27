@@ -53,6 +53,16 @@ std::uint32_t read_be32(const std::uint8_t* p) {
            (static_cast<std::uint32_t>(p[1]) << 16) |
            (static_cast<std::uint32_t>(p[2]) << 8) | p[3];
 }
+std::uint64_t read_be64(const std::uint8_t* p) {
+    return (static_cast<std::uint64_t>(read_be32(p)) << 32) |
+           read_be32(p + 4);
+}
+void write_be64(std::uint8_t* p, std::uint64_t value) {
+    for (int i = 7; i >= 0; --i) {
+        p[i] = static_cast<std::uint8_t>(value);
+        value >>= 8;
+    }
+}
 void write_le32(std::uint8_t* p, std::uint32_t v) {
     p[0] = static_cast<std::uint8_t>(v);
     p[1] = static_cast<std::uint8_t>(v >> 8);
@@ -340,18 +350,36 @@ struct UsbMassStorage::Impl {
         cdb[0] = 0x25; // READ CAPACITY(10)
         if (!command(cdb.data(), 10, kIn, response.data(), response.size(), error))
             return false;
-        const std::uint32_t last_lba = read_be32(response.data());
-        const std::uint32_t block_size = read_be32(response.data() + 4);
+        const std::uint32_t last_lba_10 = read_be32(response.data());
+        std::uint64_t last_lba = last_lba_10;
+        std::uint32_t block_size = read_be32(response.data() + 4);
+        if (last_lba_10 == 0xffffffffu) {
+            std::array<std::uint8_t, 16> capacity16_cdb{};
+            std::array<std::uint8_t, 32> capacity16_response{};
+            capacity16_cdb[0] = 0x9e; // SERVICE ACTION IN(16)
+            capacity16_cdb[1] = 0x10; // READ CAPACITY(16)
+            capacity16_cdb[10] = 0;
+            capacity16_cdb[11] = 0;
+            capacity16_cdb[12] = static_cast<std::uint8_t>(capacity16_response.size());
+            if (!command(capacity16_cdb.data(), 16, kIn,
+                         capacity16_response.data(),
+                         static_cast<std::uint32_t>(capacity16_response.size()), error)) {
+                error = "READ CAPACITY(16) failed: " + error;
+                return false;
+            }
+            last_lba = read_be64(capacity16_response.data());
+            block_size = read_be32(capacity16_response.data() + 8);
+        }
         if (block_size != 512 && block_size != 4096) {
             error = "Unsupported USB logical sector size.";
             return false;
         }
-        if (last_lba == 0xffffffffu) {
-            error = "USB device requires READ CAPACITY(16), not supported by this backend yet.";
+        if (last_lba == std::numeric_limits<std::uint64_t>::max()) {
+            error = "USB device capacity cannot be represented safely.";
             return false;
         }
         info.sector_size = block_size;
-        info.sector_count = static_cast<std::uint64_t>(last_lba) + 1;
+        info.sector_count = last_lba + 1;
         return true;
     }
 };
@@ -735,8 +763,8 @@ bool UsbMassStorage::read_sectors(std::uint64_t lba, std::uint32_t count,
                                   std::vector<std::uint8_t>& output,
                                   std::string& error) {
     if (!revalidate_identity(error)) return false;
-    if (count == 0 || lba > 0xffffffffull ||
-        count > 0xffff || lba + count > impl_->info.sector_count) {
+    if (count == 0 || count > 0xffff || lba >= impl_->info.sector_count ||
+        static_cast<std::uint64_t>(count) > impl_->info.sector_count - lba) {
         error = "Read request is outside the USB device bounds.";
         return false;
     }
@@ -746,15 +774,27 @@ bool UsbMassStorage::read_sectors(std::uint64_t lba, std::uint32_t count,
         return false;
     }
     output.resize(static_cast<std::size_t>(bytes64));
-    std::array<std::uint8_t, 10> cdb{};
-    cdb[0] = 0x28; // READ(10)
-    cdb[2] = static_cast<std::uint8_t>(lba >> 24);
-    cdb[3] = static_cast<std::uint8_t>(lba >> 16);
-    cdb[4] = static_cast<std::uint8_t>(lba >> 8);
-    cdb[5] = static_cast<std::uint8_t>(lba);
-    cdb[7] = static_cast<std::uint8_t>(count >> 8);
-    cdb[8] = static_cast<std::uint8_t>(count);
-    return impl_->command(cdb.data(), 10, kIn, output.data(),
+    if (lba <= 0xffffffffull &&
+        static_cast<std::uint64_t>(count - 1) <= 0xffffffffull - lba) {
+        std::array<std::uint8_t, 10> cdb{};
+        cdb[0] = 0x28; // READ(10)
+        cdb[2] = static_cast<std::uint8_t>(lba >> 24);
+        cdb[3] = static_cast<std::uint8_t>(lba >> 16);
+        cdb[4] = static_cast<std::uint8_t>(lba >> 8);
+        cdb[5] = static_cast<std::uint8_t>(lba);
+        cdb[7] = static_cast<std::uint8_t>(count >> 8);
+        cdb[8] = static_cast<std::uint8_t>(count);
+        return impl_->command(cdb.data(), 10, kIn, output.data(),
+                              static_cast<std::uint32_t>(bytes64), error);
+    }
+    std::array<std::uint8_t, 16> cdb{};
+    cdb[0] = 0x88; // READ(16)
+    write_be64(cdb.data() + 2, lba);
+    cdb[10] = static_cast<std::uint8_t>(count >> 24);
+    cdb[11] = static_cast<std::uint8_t>(count >> 16);
+    cdb[12] = static_cast<std::uint8_t>(count >> 8);
+    cdb[13] = static_cast<std::uint8_t>(count);
+    return impl_->command(cdb.data(), 16, kIn, output.data(),
                           static_cast<std::uint32_t>(bytes64), error);
 }
 
@@ -764,9 +804,14 @@ bool UsbMassStorage::write_sectors(std::uint64_t lba, std::uint32_t count,
         error = "Raw USB writes are disabled until PS4 automounter coordination is verified.";
         return false;
     }
+    if (!impl_->automounter_unmounted) {
+        error = "The selected USB device has not been confirmed unmounted by the PS4 automounter.";
+        return false;
+    }
     if (!revalidate_identity(error)) return false;
-    if (!input || count == 0 || lba > 0xffffffffull ||
-        count > 0xffff || lba + count > impl_->info.sector_count) {
+    if (!input || count == 0 || count > 0xffff ||
+        lba >= impl_->info.sector_count ||
+        static_cast<std::uint64_t>(count) > impl_->info.sector_count - lba) {
         error = "Write request is outside the USB device bounds.";
         return false;
     }
@@ -775,15 +820,28 @@ bool UsbMassStorage::write_sectors(std::uint64_t lba, std::uint32_t count,
         error = "Write request is too large.";
         return false;
     }
-    std::array<std::uint8_t, 10> cdb{};
-    cdb[0] = 0x2A; // WRITE(10)
-    cdb[2] = static_cast<std::uint8_t>(lba >> 24);
-    cdb[3] = static_cast<std::uint8_t>(lba >> 16);
-    cdb[4] = static_cast<std::uint8_t>(lba >> 8);
-    cdb[5] = static_cast<std::uint8_t>(lba);
-    cdb[7] = static_cast<std::uint8_t>(count >> 8);
-    cdb[8] = static_cast<std::uint8_t>(count);
-    return impl_->command(cdb.data(), 10, kOut,
+    if (lba <= 0xffffffffull &&
+        static_cast<std::uint64_t>(count - 1) <= 0xffffffffull - lba) {
+        std::array<std::uint8_t, 10> cdb{};
+        cdb[0] = 0x2a; // WRITE(10)
+        cdb[2] = static_cast<std::uint8_t>(lba >> 24);
+        cdb[3] = static_cast<std::uint8_t>(lba >> 16);
+        cdb[4] = static_cast<std::uint8_t>(lba >> 8);
+        cdb[5] = static_cast<std::uint8_t>(lba);
+        cdb[7] = static_cast<std::uint8_t>(count >> 8);
+        cdb[8] = static_cast<std::uint8_t>(count);
+        return impl_->command(cdb.data(), 10, kOut,
+                              const_cast<std::uint8_t*>(input),
+                              static_cast<std::uint32_t>(bytes64), error);
+    }
+    std::array<std::uint8_t, 16> cdb{};
+    cdb[0] = 0x8a; // WRITE(16)
+    write_be64(cdb.data() + 2, lba);
+    cdb[10] = static_cast<std::uint8_t>(count >> 24);
+    cdb[11] = static_cast<std::uint8_t>(count >> 16);
+    cdb[12] = static_cast<std::uint8_t>(count >> 8);
+    cdb[13] = static_cast<std::uint8_t>(count);
+    return impl_->command(cdb.data(), 16, kOut,
                           const_cast<std::uint8_t*>(input),
                           static_cast<std::uint32_t>(bytes64), error);
 }
