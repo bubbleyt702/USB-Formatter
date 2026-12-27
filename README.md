@@ -2,7 +2,7 @@
 
 A native PlayStation 4 homebrew project for formatting removable USB storage, with a compact interface inspired by tools such as Rufus.
 
-> **Development status: early development.** The repository currently contains a host-tested MBR/GPT partition-layout generator and an initial USB Mass Storage transport implementation. It is **not yet a complete formatter**, and no usable PS4 PKG is available yet.
+> **Development status: early development.** The repository contains a host-tested MBR/GPT partition-layout generator, an experimental USB Mass Storage transport, and a native Phase 2 diagnostic PKG build pipeline. The diagnostic app is not the finished formatter.
 
 ## Project goals
 
@@ -36,12 +36,12 @@ These are project goals, not claims that the features are already implemented.
 | Automounter device matching and unmap request | Implemented in backend; PS4 runtime behavior not hardware-validated |
 | Raw sector writes | Deliberately disabled until automounter coordination is verified |
 | Multi-LUN support | Enumerates and selects LUNs 0–15 when reported; PS4 runtime validation pending |
-| PS4 USB transport build/test | Not yet verified with OpenOrbis or on console |
+| PS4 USB transport build/test | Backend compile workflow and native diagnostic PKG workflow added; console validation pending |
 | FAT32 filesystem creation | Not implemented |
 | exFAT filesystem creation | Not implemented |
 | Rufus-inspired PS4 GUI | Not implemented |
-| OpenOrbis application build | Not implemented |
-| PS4 PKG generation | Not implemented |
+| OpenOrbis diagnostic application build | Implemented in diagnostic workflow; CI verification pending |
+| PS4 diagnostic PKG generation | Implemented in diagnostic workflow; CI verification pending |
 | Real-device validation | Not completed |
 
 ### Existing source files
@@ -54,7 +54,7 @@ These are project goals, not claims that the features are already implemented.
 
 The USB transport remains experimental. Device enumeration and selection are implemented in the backend, but there is no GUI yet. The backend now dynamically loads `libSceUsbStorage` and `libSceAutoMounterClient`, initializes both services, enumerates their device records, matches the selected USB device by VID/PID and serial number, rejects ambiguous matches, obtains the automounter-reported device path, and requests an unmap through `sceUsbStorageRequestUnmap`. The PS4 API declarations are resolved dynamically because the OpenOrbis SDK exposes untyped placeholders for these exports. The unmap path and ABI are based on public PS4 homebrew declarations and still require validation on the target console. `sceUsbdClaimInterface` alone is not treated as proof of exclusive access. Raw sector writes remain hard-disabled until the complete unmount-and-write sequence has been tested on real PS4 hardware. The host CI tests identity comparison and partition logic only. A separate OpenOrbis workflow compiles the PS4 USB transport against the SDK headers; that compile check does not exercise the automounter APIs or prove their runtime behavior.
 
-## Build and run the current host tests
+## Native Phase 2 diagnostic PKG\n\nThe `USB-Formatter Native Diagnostic PKG` workflow builds a temporary native PS4 diagnostic application. It checks USB mass-storage enumeration, opens the first detected LUN, performs SCSI INQUIRY/capacity queries, and optionally requests an automounter unmount after explicit confirmation. It does not format drives or issue sector writes. The diagnostic log is written to `/data/usbformatter-diagnostics.log`. The PKG is not considered ready until the workflow succeeds and it is tested on a real console.\n\n## Build and run the current host tests
 
 The current CI workflow uses a C++17 compiler. To run the host tests locally on a Linux system with GCC:
 
@@ -71,7 +71,7 @@ g++ -std=c++17 -Wall -Wextra -Werror -Isrc \
 ./usb_identity_test
 ```
 
-These tests cover partition layout and USB identity matching only. They do **not** build the PS4 application, exercise the USB transport, verify automounter coordination, create a filesystem, or produce a PKG.
+These tests cover partition layout and USB identity matching only. They do **not** exercise the PS4 USB transport or verify automounter coordination. The separate native diagnostic PKG is intended for those console checks; it does not create a filesystem or format drives.
 
 ## Development roadmap
 
