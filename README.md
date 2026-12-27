@@ -28,9 +28,14 @@ These are project goals, not claims that the features are already implemented.
 | MBR/GPT layout generator | Implemented; host tests exist |
 | Partition-layout CI | Implemented |
 | USB Mass Storage BOT transport | Initial implementation; not hardware-validated |
-| USB identity query | USB descriptors and SCSI INQUIRY added; not hardware-validated |
+| USB device enumeration | Implemented for compatible mass-storage interfaces; not hardware-validated |
+| Explicit device selection | API added; GUI selector not implemented |
+| USB identity query | USB descriptors and SCSI INQUIRY added |
 | Connection/identity re-check | Added before sector I/O; not hardware-validated |
-| Multi-device enumeration and selection | Not implemented |
+| BOT reset and endpoint-halt recovery | Implemented; not hardware-validated |
+| Automounter coordination | Not implemented; safety blocker |
+| Multi-LUN support | LUN 0 only |
+| PS4 USB transport build/test | Not yet verified with OpenOrbis or on console |
 | FAT32 filesystem creation | Not implemented |
 | exFAT filesystem creation | Not implemented |
 | Rufus-inspired PS4 GUI | Not implemented |
@@ -41,15 +46,16 @@ These are project goals, not claims that the features are already implemented.
 ### Existing source files
 
 - `src/partition_layout.cpp` and `src/partition_layout.hpp` — build MBR/GPT partition metadata.
-- `src/usb/msc_transport.cpp` and `src/usb/msc_transport.hpp` — initial OpenOrbis `libSceUsbd` USB Mass Storage Bulk-Only Transport (BOT) implementation. It queries USB manufacturer/product/serial descriptors and SCSI INQUIRY identity, reads capacity, and checks the open device identity before sector I/O. The current API still opens the first compatible mass-storage interface; user-selectable multi-device enumeration is not implemented.
+- `src/usb/msc_transport.cpp` and `src/usb/msc_transport.hpp` — initial OpenOrbis `libSceUsbd` USB Mass Storage Bulk-Only Transport (BOT) implementation. It enumerates compatible USB mass-storage interfaces, exposes an explicit device-selection API, queries USB descriptors and SCSI INQUIRY identity, reads capacity, revalidates the selected device before sector I/O, and attempts BOT reset/endpoint-halt recovery after transport failures. Only LUN 0 and READ CAPACITY(10) devices are currently supported.
 - `tests/partition_layout_test.cpp` — host-side partition-layout regression tests.
-- `.github/workflows/ci.yml` — compiles and runs the host tests on GitHub Actions.
+- `tests/usb_identity_test.cpp` — host-side USB selection identity tests.
+- `.github/workflows/ci.yml` — compiles and runs both host test programs on GitHub Actions.
 
-The USB transport code is an early implementation. It currently opens the first compatible USB Mass Storage interface rather than presenting a selectable device list. Multi-device enumeration, PS4 automounter coordination, complete BOT reset/clear-halt recovery, and real-device behavior still need investigation and validation. The current GitHub Actions workflow tests only the partition engine; it does not compile the PS4 USB transport.
+The USB transport remains experimental. Device enumeration and selection are implemented in the backend, but there is no GUI yet. The PS4 automatically attempts to mount inserted USB storage, so safe coordination with the system automounter is still unresolved; an interface claim alone is not proof that the device is unmounted or exclusively owned. The OpenOrbis SDK exposes USB storage-related module names, but the available public declarations do not provide a verified mount/unmount contract for this application. Do not use sector writes until that issue is resolved. The host CI tests identity comparison and partition logic only; it does not compile or exercise the PS4 USB transport.
 
 ## Build and run the current host tests
 
-The current CI workflow uses a C++17 compiler. To run the same test locally on a Linux system with GCC:
+The current CI workflow uses a C++17 compiler. To run the host tests locally on a Linux system with GCC:
 
 ```bash
 g++ -std=c++17 -Wall -Wextra -Werror -Isrc \
@@ -57,16 +63,21 @@ g++ -std=c++17 -Wall -Wextra -Werror -Isrc \
   -o partition_layout_test
 
 ./partition_layout_test
+
+g++ -std=c++17 -Wall -Wextra -Werror -Isrc \
+  tests/usb_identity_test.cpp -o usb_identity_test
+
+./usb_identity_test
 ```
 
-This command tests only the partition-layout code. It does **not** build the PS4 application, test USB hardware, create a filesystem, or produce a PKG.
+These tests cover partition layout and USB identity matching only. They do **not** build the PS4 application, exercise the USB transport, verify automounter coordination, create a filesystem, or produce a PKG.
 
 ## Development roadmap
 
 Work is planned in the following order:
 
 1. **Stabilize the partition engine** — improve GPT metadata and GUID handling, validate labels and boundaries, and expand regression tests.
-2. **Complete USB device management** — enumerate and identify removable devices, support explicit device selection, handle disconnects and transport errors, and protect internal storage.
+2. **Complete USB device management** — enumeration, explicit selection, identity re-checks, and initial BOT recovery are implemented. Automounter coordination, broader SCSI/LUN support, OpenOrbis compilation, and real-device validation remain outstanding.
 3. **Implement filesystem formatting** — integrate a suitable FAT32 formatter and evaluate exFAT implementation and licensing requirements.
 4. **Build the PS4 GUI** — create the Rufus-inspired device, partition, filesystem, label, cluster-size, confirmation, progress, and log interface.
 5. **Integrate the PS4 application** — connect the GUI and formatting components using the OpenOrbis toolchain.
@@ -81,8 +92,9 @@ Existing working code should be reviewed and reused where appropriate. New compo
 
 Before any real formatting feature is considered ready, it must:
 
-- Identify the selected removable USB device reliably.
-- Refuse to operate on internal PS4 storage or an ambiguous device.
+- Enumerate only USB Mass Storage interfaces; the PS4 internal SATA storage is not exposed through this USB-device API.
+- Refuse to operate on an ambiguous or changed device.
+- Confirm the system automounter is not using the selected device, using a verified platform mechanism.
 - Re-check the selected device identity immediately before writing.
 - Require explicit user confirmation that names the target device.
 - Handle write failures and disconnection safely.
