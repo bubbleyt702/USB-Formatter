@@ -9,8 +9,14 @@ struct UsbMassStorageInfo {
     std::string manufacturer;
     std::string product;
     std::string revision;
+    std::string serial_number;
+    std::string scsi_vendor;
+    std::string scsi_product;
     std::uint16_t vendor_id{0};
     std::uint16_t product_id{0};
+    std::uint8_t bus_number{0};
+    std::uint8_t device_address{0};
+    std::uint8_t interface_number{0};
     std::uint32_t sector_size{0};
     std::uint64_t sector_count{0};
 };
@@ -25,6 +31,8 @@ public:
     bool open_first_device(std::string& error);
     void close();
     bool is_open() const;
+    bool check_connected(std::string& error) const;
+    bool revalidate_identity(std::string& error) const;
     const UsbMassStorageInfo& info() const;
 
     bool read_sectors(std::uint64_t lba, std::uint32_t count,
