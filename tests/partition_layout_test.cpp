@@ -45,7 +45,7 @@ int main() {
     assert(b.writes[4].lba == gpt.total_sectors - 1);
     assert(b.writes[2].bytes[56] == 'U' && b.writes[2].bytes[58] == 'S');
     assert(b.writes[2].bytes[60] == 'B');
-    assert(le64(b.writes[1].bytes, 40) == b.writes[3].lba - 1);
+    assert(le64(b.writes[1].bytes, 48) == b.writes[3].lba - 1);
     assert(le32(b.writes[1].bytes, 88) ==
            crc32(b.writes[2].bytes.data(), 128 * 128));
     auto header = b.writes[1].bytes;
@@ -64,7 +64,7 @@ int main() {
     auto c = build_partition_layout(gpt4k);
     assert(c.ok && c.writes.size() == 5);
     assert(c.writes[3].lba == gpt4k.total_sectors - 5);
-    assert(le64(c.writes[1].bytes, 40) == gpt4k.total_sectors - 6);
+    assert(le64(c.writes[1].bytes, 48) == gpt4k.total_sectors - 6);
 
     PartitionRequest invalid;
     invalid.total_sectors = 100;
