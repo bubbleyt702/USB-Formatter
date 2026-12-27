@@ -28,7 +28,9 @@ These are project goals, not claims that the features are already implemented.
 | MBR/GPT layout generator | Implemented; host tests exist |
 | Partition-layout CI | Implemented |
 | USB Mass Storage BOT transport | Initial implementation; not hardware-validated |
-| USB device selection | Not implemented |
+| USB identity query | USB descriptors and SCSI INQUIRY added; not hardware-validated |
+| Connection/identity re-check | Added before sector I/O; not hardware-validated |
+| Multi-device enumeration and selection | Not implemented |
 | FAT32 filesystem creation | Not implemented |
 | exFAT filesystem creation | Not implemented |
 | Rufus-inspired PS4 GUI | Not implemented |
@@ -39,11 +41,11 @@ These are project goals, not claims that the features are already implemented.
 ### Existing source files
 
 - `src/partition_layout.cpp` and `src/partition_layout.hpp` — build MBR/GPT partition metadata.
-- `src/usb/msc_transport.cpp` and `src/usb/msc_transport.hpp` — initial OpenOrbis `libSceUsbd` USB Mass Storage Bulk-Only Transport (BOT) implementation, including SCSI READ CAPACITY, READ(10), WRITE(10), and SYNCHRONIZE CACHE commands.
+- `src/usb/msc_transport.cpp` and `src/usb/msc_transport.hpp` — initial OpenOrbis `libSceUsbd` USB Mass Storage Bulk-Only Transport (BOT) implementation. It queries USB manufacturer/product/serial descriptors and SCSI INQUIRY identity, reads capacity, and checks the open device identity before sector I/O. The current API still opens the first compatible mass-storage interface; user-selectable multi-device enumeration is not implemented.
 - `tests/partition_layout_test.cpp` — host-side partition-layout regression tests.
 - `.github/workflows/ci.yml` — compiles and runs the host tests on GitHub Actions.
 
-The USB transport code is an early implementation. Device enumeration and interface handling, PS4 automounter coordination, BOT error recovery, device identity checks, and hardware behavior still need investigation and validation.
+The USB transport code is an early implementation. It currently opens the first compatible USB Mass Storage interface rather than presenting a selectable device list. Multi-device enumeration, PS4 automounter coordination, complete BOT reset/clear-halt recovery, and real-device behavior still need investigation and validation. The current GitHub Actions workflow tests only the partition engine; it does not compile the PS4 USB transport.
 
 ## Build and run the current host tests
 
