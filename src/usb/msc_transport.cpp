@@ -189,7 +189,7 @@ bool load_automounter_api(AutoMounterApi& api, std::string& error) {
 
 std::string bounded_storage_string(const char* value, std::size_t capacity) {
     std::size_t length = 0;
-    while (length < capacity && value[length] != '\\0') ++length;
+    while (length < capacity && value[length] != '\0') ++length;
     return std::string(value, length);
 }
 
