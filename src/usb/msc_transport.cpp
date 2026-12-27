@@ -24,6 +24,9 @@ constexpr std::size_t kCswSize = 13;
 constexpr std::uint8_t kIn = 0x80;
 constexpr std::uint8_t kOut = 0x00;
 
+// Fail closed: raw writes stay disabled until PS4 automounter ownership is verified.
+constexpr bool kRawSectorWritesEnabled = false;
+
 std::uint32_t read_be32(const std::uint8_t* p) {
     return (static_cast<std::uint32_t>(p[0]) << 24) |
            (static_cast<std::uint32_t>(p[1]) << 16) |
@@ -502,6 +505,10 @@ bool UsbMassStorage::read_sectors(std::uint64_t lba, std::uint32_t count,
 
 bool UsbMassStorage::write_sectors(std::uint64_t lba, std::uint32_t count,
                                    const std::uint8_t* input, std::string& error) {
+    if (!kRawSectorWritesEnabled) {
+        error = "Raw USB writes are disabled until PS4 automounter coordination is verified.";
+        return false;
+    }
     if (!revalidate_identity(error)) return false;
     if (!input || count == 0 || lba > 0xffffffffull ||
         count > 0xffff || lba + count > impl_->info.sector_count) {
