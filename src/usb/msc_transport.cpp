@@ -79,6 +79,27 @@ struct UsbMassStorage::Impl {
         return true;
     }
 
+    bool recover_bot(std::string& error) {
+        const int reset_rc = sceUsbdControlTransfer(
+            handle, 0x21, 0xff, 0, static_cast<std::uint16_t>(interface_number),
+            nullptr, 0, 2000);
+        const auto clear_endpoint = [&](std::uint8_t endpoint) {
+            return sceUsbdControlTransfer(handle, 0x02, 0x01, 0,
+                endpoint, nullptr, 0, 2000) >= 0;
+        };
+        const bool in_cleared = clear_endpoint(ep_in);
+        const bool out_cleared = clear_endpoint(ep_out);
+        if (reset_rc >= 0 && in_cleared && out_cleared) return true;
+
+        const int device_reset = sceUsbdResetDevice(handle);
+        if (device_reset >= 0 && sceUsbdCheckConnected(handle) >= 0) {
+            error += " BOT reset/endpoint recovery was incomplete; USB device reset was attempted. Re-scan before retrying.";
+        } else {
+            error += " BOT recovery failed; close this device and reconnect it before continuing.";
+        }
+        return false;
+    }
+
     bool command(const std::uint8_t* cdb, std::uint8_t cdb_len,
                  std::uint8_t direction, std::uint8_t* data,
                  std::uint32_t data_len, std::string& error) {
@@ -97,18 +118,47 @@ struct UsbMassStorage::Impl {
         cbw[14] = cdb_len;
         std::memcpy(cbw.data() + 15, cdb, cdb_len);
 
-        if (!transfer(ep_out, cbw.data(), static_cast<int>(cbw.size()), error))
+        const auto transfer_or_recover = [&](std::uint8_t endpoint,
+                                                std::uint8_t* buffer,
+                                                int length) {
+            if (transfer(endpoint, buffer, length, error)) return true;
+            const std::string original = error;
+            std::string recovery_error;
+            recover_bot(recovery_error);
+            error = original + recovery_error;
             return false;
-        if (data_len > 0 && !transfer(direction == kIn ? ep_in : ep_out,
-                                      data, static_cast<int>(data_len), error))
+        };
+        if (!transfer_or_recover(ep_out, cbw.data(), static_cast<int>(cbw.size())))
+            return false;
+        if (data_len > 0 &&
+            !transfer_or_recover(direction == kIn ? ep_in : ep_out,
+                                 data, static_cast<int>(data_len)))
             return false;
 
         std::array<std::uint8_t, kCswSize> csw{};
-        if (!transfer(ep_in, csw.data(), static_cast<int>(csw.size()), error))
+        if (!transfer_or_recover(ep_in, csw.data(), static_cast<int>(csw.size())))
             return false;
         if (read_le32(csw.data()) != kCswSignature ||
-            read_le32(csw.data() + 4) != current_tag || csw[12] != 0) {
-            error = "USB device rejected a SCSI command (invalid status or tag).";
+            read_le32(csw.data() + 4) != current_tag || csw[12] > 2) {
+            error = "USB Mass Storage returned an invalid command status wrapper.";
+            std::string recovery_error;
+            recover_bot(recovery_error);
+            error += recovery_error;
+            return false;
+        }
+        if (csw[12] == 1) {
+            error = "USB storage device reported a SCSI command failure.";
+            return false;
+        }
+        if (csw[12] == 2) {
+            error = "USB storage device reported a Bulk-Only Transport phase error.";
+            std::string recovery_error;
+            recover_bot(recovery_error);
+            error += recovery_error;
+            return false;
+        }
+        if (read_le32(csw.data() + 8) != 0) {
+            error = "USB storage completed the command with a non-zero data residue.";
             return false;
         }
         return true;
@@ -161,10 +211,94 @@ struct UsbMassStorage::Impl {
 UsbMassStorage::UsbMassStorage() : impl_(new Impl()) {}
 UsbMassStorage::~UsbMassStorage() { close(); delete impl_; }
 
+bool UsbMassStorage::enumerate_devices(
+    std::vector<UsbMassStorageInfo>& devices, std::string& error) {
+    devices.clear();
+    if (sceSysmoduleLoadModule(ORBIS_SYSMODULE_USBD) < 0) {
+        error = "Could not load libSceUsbd.";
+        return false;
+    }
+    if (sceUsbdInit() < 0) {
+        error = "Could not initialize USB service.";
+        return false;
+    }
+
+    libusb_device** list = nullptr;
+    const int count = sceUsbdGetDeviceList(&list);
+    if (count < 0 || !list) {
+        error = "Could not enumerate USB devices.";
+        sceUsbdExit();
+        return false;
+    }
+
+    for (int i = 0; i < count; ++i) {
+        libusb_device_descriptor desc{};
+        if (sceUsbdGetDeviceDescriptor(list[i], &desc) < 0) continue;
+
+        libusb_config_descriptor* config = nullptr;
+        if (sceUsbdGetActiveConfigDescriptor(list[i], &config) < 0 || !config)
+            continue;
+
+        libusb_device_handle* handle = nullptr;
+        const bool opened = sceUsbdOpen(list[i], &handle) >= 0 && handle;
+        bool added_interface = false;
+        for (std::uint8_t ix = 0; ix < config->bNumInterfaces && !added_interface; ++ix) {
+            const auto& iface = config->interface[ix];
+            for (int alt = 0; alt < iface.num_altsetting && !added_interface; ++alt) {
+                const auto& setting = iface.altsetting[alt];
+                if (setting.bInterfaceClass != kMassStorageClass ||
+                    (setting.bInterfaceSubClass != 0x01 &&
+                     setting.bInterfaceSubClass != kScsiTransparent) ||
+                    setting.bInterfaceProtocol != kBulkOnlyProtocol)
+                    continue;
+
+                bool in_ep = false, out_ep = false;
+                for (std::uint8_t e = 0; e < setting.bNumEndpoints; ++e) {
+                    const auto& endpoint = setting.endpoint[e];
+                    if ((endpoint.bmAttributes & 0x03) != 0x02) continue;
+                    if (endpoint.bEndpointAddress & 0x80) in_ep = true;
+                    else out_ep = true;
+                }
+                if (!in_ep || !out_ep) continue;
+
+                UsbMassStorageInfo candidate;
+                candidate.vendor_id = desc.idVendor;
+                candidate.product_id = desc.idProduct;
+                candidate.bus_number = sceUsbdGetBusNumber(list[i]);
+                candidate.device_address = sceUsbdGetDeviceAddress(list[i]);
+                candidate.interface_number = setting.bInterfaceNumber;
+                if (opened) {
+                    candidate.manufacturer = read_usb_string(handle, desc.iManufacturer);
+                    candidate.product = read_usb_string(handle, desc.iProduct);
+                    candidate.serial_number = read_usb_string(handle, desc.iSerialNumber);
+                }
+                devices.push_back(std::move(candidate));
+                added_interface = true;
+            }
+        }
+        if (opened) sceUsbdClose(handle);
+        sceUsbdFreeConfigDescriptor(config);
+    }
+
+    sceUsbdFreeDeviceList(list);
+    sceUsbdExit();
+    return true;
+}
+
 bool UsbMassStorage::open_first_device(std::string& error) {
+    std::vector<UsbMassStorageInfo> devices;
+    if (!enumerate_devices(devices, error)) return false;
+    if (devices.empty()) {
+        error = "No compatible USB Mass Storage device was found.";
+        return false;
+    }
+    return open_device(devices.front(), error);
+}
+
+bool UsbMassStorage::open_device(const UsbMassStorageInfo& selected,
+                                 std::string& error) {
     close();
-    const int load = sceSysmoduleLoadModule(ORBIS_SYSMODULE_USBD);
-    if (load < 0) {
+    if (sceSysmoduleLoadModule(ORBIS_SYSMODULE_USBD) < 0) {
         error = "Could not load libSceUsbd.";
         return false;
     }
@@ -186,6 +320,11 @@ bool UsbMassStorage::open_first_device(std::string& error) {
     for (int i = 0; i < count && !found; ++i) {
         libusb_device_descriptor desc{};
         if (sceUsbdGetDeviceDescriptor(list[i], &desc) < 0) continue;
+        if (desc.idVendor != selected.vendor_id ||
+            desc.idProduct != selected.product_id ||
+            sceUsbdGetBusNumber(list[i]) != selected.bus_number ||
+            sceUsbdGetDeviceAddress(list[i]) != selected.device_address)
+            continue;
 
         libusb_config_descriptor* config = nullptr;
         if (sceUsbdGetActiveConfigDescriptor(list[i], &config) < 0 || !config)
@@ -195,7 +334,8 @@ bool UsbMassStorage::open_first_device(std::string& error) {
             const auto& iface = config->interface[ix];
             for (int alt = 0; alt < iface.num_altsetting && !found; ++alt) {
                 const auto& setting = iface.altsetting[alt];
-                if (setting.bInterfaceClass != kMassStorageClass ||
+                if (setting.bInterfaceNumber != selected.interface_number ||
+                    setting.bInterfaceClass != kMassStorageClass ||
                     (setting.bInterfaceSubClass != 0x01 &&
                      setting.bInterfaceSubClass != kScsiTransparent) ||
                     setting.bInterfaceProtocol != kBulkOnlyProtocol)
@@ -225,18 +365,30 @@ bool UsbMassStorage::open_first_device(std::string& error) {
                 impl_->info.product_id = desc.idProduct;
                 impl_->info.bus_number = sceUsbdGetBusNumber(list[i]);
                 impl_->info.device_address = sceUsbdGetDeviceAddress(list[i]);
-                impl_->info.interface_number =
-                    static_cast<std::uint8_t>(setting.bInterfaceNumber);
+                impl_->info.interface_number = setting.bInterfaceNumber;
                 impl_->info.manufacturer = read_usb_string(handle, desc.iManufacturer);
                 impl_->info.product = read_usb_string(handle, desc.iProduct);
                 impl_->info.serial_number = read_usb_string(handle, desc.iSerialNumber);
                 impl_->claimed = true;
+
+                if (!selected.serial_number.empty() &&
+                    impl_->info.serial_number != selected.serial_number) {
+                    error = "USB device serial number changed after selection.";
+                    sceUsbdReleaseInterface(handle, impl_->interface_number);
+                    sceUsbdClose(handle);
+                    impl_->handle = nullptr;
+                    impl_->claimed = false;
+                    impl_->interface_number = -1;
+                    break;
+                }
 
                 std::uint8_t max_lun = 0;
                 const int lun_rc = sceUsbdControlTransfer(
                     handle, kRequestTypeClassInterfaceIn, kGetMaxLun,
                     0, setting.bInterfaceNumber, &max_lun, 1, 1000);
                 impl_->lun = lun_rc < 0 ? 0 : max_lun;
+                // This first implementation exposes LUN 0 only.
+                impl_->lun = 0;
                 found = true;
             }
         }
@@ -245,7 +397,8 @@ bool UsbMassStorage::open_first_device(std::string& error) {
     sceUsbdFreeDeviceList(list);
 
     if (!found) {
-        error = "No compatible USB Mass Storage device was found.";
+        if (error.empty())
+            error = "The selected USB device is no longer available or its interface is busy.";
         close();
         return false;
     }
@@ -256,7 +409,6 @@ bool UsbMassStorage::open_first_device(std::string& error) {
     }
     return true;
 }
-
 void UsbMassStorage::close() {
     if (!impl_) return;
     if (impl_->handle) {
