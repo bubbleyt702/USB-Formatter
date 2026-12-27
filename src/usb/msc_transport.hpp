@@ -28,6 +28,9 @@ public:
     UsbMassStorage(const UsbMassStorage&) = delete;
     UsbMassStorage& operator=(const UsbMassStorage&) = delete;
 
+    static bool enumerate_devices(std::vector<UsbMassStorageInfo>& devices,
+                                  std::string& error);
+    bool open_device(const UsbMassStorageInfo& selected, std::string& error);
     bool open_first_device(std::string& error);
     void close();
     bool is_open() const;
