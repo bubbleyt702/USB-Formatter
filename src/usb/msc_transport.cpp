@@ -66,6 +66,7 @@ struct UsbMassStorage::Impl {
     UsbMassStorageInfo info;
     bool initialized{false};
     bool claimed{false};
+    bool transport_usable{true};
 
     bool transfer(std::uint8_t ep, std::uint8_t* data, int length, std::string& error) {
         int actual = 0;
@@ -92,8 +93,9 @@ struct UsbMassStorage::Impl {
         if (reset_rc >= 0 && in_cleared && out_cleared) return true;
 
         const int device_reset = sceUsbdResetDevice(handle);
+        transport_usable = false;
         if (device_reset >= 0 && sceUsbdCheckConnected(handle) >= 0) {
-            error += " BOT reset/endpoint recovery was incomplete; USB device reset was attempted. Re-scan before retrying.";
+            error += " BOT recovery was incomplete; the device was reset. Close and re-open it before retrying.";
         } else {
             error += " BOT recovery failed; close this device and reconnect it before continuing.";
         }
@@ -214,6 +216,7 @@ UsbMassStorage::~UsbMassStorage() { close(); delete impl_; }
 bool UsbMassStorage::enumerate_devices(
     std::vector<UsbMassStorageInfo>& devices, std::string& error) {
     devices.clear();
+    error.clear();
     if (sceSysmoduleLoadModule(ORBIS_SYSMODULE_USBD) < 0) {
         error = "Could not load libSceUsbd.";
         return false;
@@ -297,6 +300,7 @@ bool UsbMassStorage::open_first_device(std::string& error) {
 
 bool UsbMassStorage::open_device(const UsbMassStorageInfo& selected,
                                  std::string& error) {
+    error.clear();
     close();
     if (sceSysmoduleLoadModule(ORBIS_SYSMODULE_USBD) < 0) {
         error = "Could not load libSceUsbd.";
@@ -370,9 +374,9 @@ bool UsbMassStorage::open_device(const UsbMassStorageInfo& selected,
                 impl_->info.product = read_usb_string(handle, desc.iProduct);
                 impl_->info.serial_number = read_usb_string(handle, desc.iSerialNumber);
                 impl_->claimed = true;
+                impl_->transport_usable = true;
 
-                if (!selected.serial_number.empty() &&
-                    impl_->info.serial_number != selected.serial_number) {
+                if (!same_usb_device_identity(selected, impl_->info)) {
                     error = "USB device serial number changed after selection.";
                     sceUsbdReleaseInterface(handle, impl_->interface_number);
                     sceUsbdClose(handle);
@@ -418,6 +422,7 @@ void UsbMassStorage::close() {
     }
     impl_->handle = nullptr;
     impl_->claimed = false;
+    impl_->transport_usable = true;
     impl_->interface_number = -1;
     impl_->ep_in = impl_->ep_out = impl_->lun = 0;
     impl_->info = {};
@@ -428,8 +433,8 @@ void UsbMassStorage::close() {
 bool UsbMassStorage::is_open() const { return impl_ && impl_->handle; }
 
 bool UsbMassStorage::check_connected(std::string& error) const {
-    if (!is_open()) {
-        error = "No USB storage device is open.";
+    if (!is_open() || !impl_->transport_usable) {
+        error = "USB storage connection is not usable. Close it and scan again.";
         return false;
     }
     // libSceUsbd uses ORBIS_OK (0) for a connected handle; errors are negative.
