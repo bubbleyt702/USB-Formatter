@@ -1,3 +1,7 @@
+#define _POSIX_C_SOURCE 200809L
+#include <time.h>
+extern "C" int nanosleep(const struct timespec*, struct timespec*);
+
 #include "usb/msc_transport.hpp"
 
 #include <orbis/CommonDialog.h>
