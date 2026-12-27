@@ -21,6 +21,18 @@ struct UsbMassStorageInfo {
     std::uint64_t sector_count{0};
 };
 
+inline bool same_usb_device_identity(const UsbMassStorageInfo& selected,
+                                     const UsbMassStorageInfo& current) {
+    if (selected.vendor_id != current.vendor_id ||
+        selected.product_id != current.product_id ||
+        selected.bus_number != current.bus_number ||
+        selected.device_address != current.device_address ||
+        selected.interface_number != current.interface_number)
+        return false;
+    return selected.serial_number.empty() ||
+           selected.serial_number == current.serial_number;
+}
+
 class UsbMassStorage {
 public:
     UsbMassStorage();
