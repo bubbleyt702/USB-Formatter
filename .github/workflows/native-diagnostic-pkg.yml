@@ -1,4 +1,5 @@
 name: USB-Formatter Native Diagnostic PKG
+# Produces a temporary, read-only Phase 2 test installer.
 
 on:
   push:
