@@ -40,6 +40,16 @@ std::uint32_t read_le32(const std::uint8_t* p) {
            (static_cast<std::uint32_t>(p[2]) << 16) |
            (static_cast<std::uint32_t>(p[3]) << 24);
 }
+std::string read_usb_string(libusb_device_handle* handle, std::uint8_t index) {
+    if (!handle || index == 0) return {};
+    std::array<unsigned char, 256> buffer{};
+    const int length = sceUsbdGetStringDescriptorAscii(
+        handle, index, 0x0409, buffer.data(), static_cast<int>(buffer.size()));
+    if (length <= 0) return {};
+    return std::string(reinterpret_cast<const char*>(buffer.data()),
+                       static_cast<std::size_t>(length));
+}
+
 std::string trim_field(const std::uint8_t* p, std::size_t n) {
     std::size_t begin = 0, end = n;
     while (begin < end && p[begin] == ' ') ++begin;
@@ -99,6 +109,28 @@ struct UsbMassStorage::Impl {
         if (read_le32(csw.data()) != kCswSignature ||
             read_le32(csw.data() + 4) != current_tag || csw[12] != 0) {
             error = "USB device rejected a SCSI command (invalid status or tag).";
+            return false;
+        }
+        return true;
+    }
+
+    bool inquiry(std::string& error) {
+        std::array<std::uint8_t, 6> cdb{};
+        std::array<std::uint8_t, 36> response{};
+        cdb[0] = 0x12; // INQUIRY
+        cdb[4] = static_cast<std::uint8_t>(response.size());
+        if (!command(cdb.data(), 6, kIn, response.data(),
+                     static_cast<std::uint32_t>(response.size()), error))
+            return false;
+        if ((response[0] & 0x1f) != 0x00) {
+            error = "The selected USB interface is not a direct-access storage device.";
+            return false;
+        }
+        info.scsi_vendor = trim_field(response.data() + 8, 8);
+        info.scsi_product = trim_field(response.data() + 16, 16);
+        info.revision = trim_field(response.data() + 32, 4);
+        if (info.scsi_vendor.empty() || info.scsi_product.empty()) {
+            error = "USB storage device returned incomplete SCSI INQUIRY identity.";
             return false;
         }
         return true;
@@ -191,6 +223,13 @@ bool UsbMassStorage::open_first_device(std::string& error) {
                 impl_->interface_number = setting.bInterfaceNumber;
                 impl_->info.vendor_id = desc.idVendor;
                 impl_->info.product_id = desc.idProduct;
+                impl_->info.bus_number = sceUsbdGetBusNumber(list[i]);
+                impl_->info.device_address = sceUsbdGetDeviceAddress(list[i]);
+                impl_->info.interface_number =
+                    static_cast<std::uint8_t>(setting.bInterfaceNumber);
+                impl_->info.manufacturer = read_usb_string(handle, desc.iManufacturer);
+                impl_->info.product = read_usb_string(handle, desc.iProduct);
+                impl_->info.serial_number = read_usb_string(handle, desc.iSerialNumber);
                 impl_->claimed = true;
 
                 std::uint8_t max_lun = 0;
@@ -211,7 +250,7 @@ bool UsbMassStorage::open_first_device(std::string& error) {
         return false;
     }
 
-    if (!impl_->read_capacity(error)) {
+    if (!impl_->inquiry(error) || !impl_->read_capacity(error)) {
         close();
         return false;
     }
@@ -234,12 +273,48 @@ void UsbMassStorage::close() {
 }
 
 bool UsbMassStorage::is_open() const { return impl_ && impl_->handle; }
+
+bool UsbMassStorage::check_connected(std::string& error) const {
+    if (!is_open()) {
+        error = "No USB storage device is open.";
+        return false;
+    }
+    if (sceUsbdCheckConnected(impl_->handle) <= 0) {
+        error = "USB storage device is disconnected. Reconnect it and scan again.";
+        return false;
+    }
+    return true;
+}
+
+bool UsbMassStorage::revalidate_identity(std::string& error) const {
+    if (!check_connected(error)) return false;
+    libusb_device* device = sceUsbdGetDevice(impl_->handle);
+    if (!device) {
+        error = "Could not re-identify the selected USB device.";
+        return false;
+    }
+    libusb_device_descriptor descriptor{};
+    if (sceUsbdGetDeviceDescriptor(device, &descriptor) < 0) {
+        error = "Could not read the selected USB device descriptor.";
+        return false;
+    }
+    if (descriptor.idVendor != impl_->info.vendor_id ||
+        descriptor.idProduct != impl_->info.product_id ||
+        sceUsbdGetBusNumber(device) != impl_->info.bus_number ||
+        sceUsbdGetDeviceAddress(device) != impl_->info.device_address) {
+        error = "USB device identity changed. No operation is safe to continue.";
+        return false;
+    }
+    return true;
+}
+
 const UsbMassStorageInfo& UsbMassStorage::info() const { return impl_->info; }
 
 bool UsbMassStorage::read_sectors(std::uint64_t lba, std::uint32_t count,
                                   std::vector<std::uint8_t>& output,
                                   std::string& error) {
-    if (!is_open() || count == 0 || lba > 0xffffffffull ||
+    if (!revalidate_identity(error)) return false;
+    if (count == 0 || lba > 0xffffffffull ||
         count > 0xffff || lba + count > impl_->info.sector_count) {
         error = "Read request is outside the USB device bounds.";
         return false;
@@ -264,7 +339,8 @@ bool UsbMassStorage::read_sectors(std::uint64_t lba, std::uint32_t count,
 
 bool UsbMassStorage::write_sectors(std::uint64_t lba, std::uint32_t count,
                                    const std::uint8_t* input, std::string& error) {
-    if (!is_open() || !input || count == 0 || lba > 0xffffffffull ||
+    if (!revalidate_identity(error)) return false;
+    if (!input || count == 0 || lba > 0xffffffffull ||
         count > 0xffff || lba + count > impl_->info.sector_count) {
         error = "Write request is outside the USB device bounds.";
         return false;
@@ -288,6 +364,7 @@ bool UsbMassStorage::write_sectors(std::uint64_t lba, std::uint32_t count,
 }
 
 bool UsbMassStorage::synchronize(std::string& error) {
+    if (!revalidate_identity(error)) return false;
     std::array<std::uint8_t, 10> cdb{};
     cdb[0] = 0x35; // SYNCHRONIZE CACHE(10)
     return impl_->command(cdb.data(), 10, kOut, nullptr, 0, error);
