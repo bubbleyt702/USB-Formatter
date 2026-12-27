@@ -710,7 +710,7 @@ bool UsbMassStorage::unmount_from_automounter(std::string& error) {
     unsigned auto_matches = 0;
     for (int i = 0; i < auto_count; ++i) {
         const char* name = auto_names.data() + static_cast<std::size_t>(i) * 64;
-        if (name[0] == '\\0') continue;
+        if (name[0] == '\0') continue;
         SceAutoMounterClientUsbDeviceInfo info{};
         if (automounter_api.get_device_info(name, &info) < 0) continue;
         if (info.vendorId != impl_->info.vendor_id ||
