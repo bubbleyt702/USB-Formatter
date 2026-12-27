@@ -13,6 +13,13 @@ static std::uint32_t le32(const std::vector<std::uint8_t>& b, std::size_t o) {
            (static_cast<std::uint32_t>(b[o + 3]) << 24);
 }
 
+static std::uint64_t le64(const std::vector<std::uint8_t>& b, std::size_t o) {
+    std::uint64_t value = 0;
+    for (unsigned i = 0; i < 8; ++i)
+        value |= static_cast<std::uint64_t>(b[o + i]) << (i * 8);
+    return value;
+}
+
 int main() {
     PartitionRequest mbr;
     mbr.scheme = PartitionScheme::Mbr;
