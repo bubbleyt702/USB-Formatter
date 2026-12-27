@@ -4,6 +4,7 @@
 #include <orbis/MsgDialog.h>
 #include <orbis/Sysmodule.h>
 
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -110,7 +111,7 @@ int main() {
     log_line("PASS: Device open, SCSI INQUIRY and capacity query");
     const std::string selected = describe(transport.info());
     show_message(("PASS: USB detection and SCSI query\n\n" + selected +
-                  "\n\nNext, request a safe automounter unmount? No sectors will be written.").c_str(), true);
+                  "\n\nThe next step is an optional automounter unmount test.").c_str());
 
     // The test continues only after explicit user consent.
     if (!show_message("Request automounter unmount for the selected USB device?\n\nThis may make the drive temporarily unavailable to the PS4 system. No formatting or raw writes will occur.", true)) {
