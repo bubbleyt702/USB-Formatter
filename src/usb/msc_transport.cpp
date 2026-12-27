@@ -1,3 +1,5 @@
+#include <time.h>
+
 #include "msc_transport.hpp"
 
 #include <algorithm>
@@ -23,6 +25,21 @@ constexpr std::size_t kCbwSize = 31;
 constexpr std::size_t kCswSize = 13;
 constexpr std::uint8_t kIn = 0x80;
 constexpr std::uint8_t kOut = 0x00;
+
+// OpenOrbis exposes endpoint as an opaque pointer in its libusb compatibility
+// header. This mirrors the standard libusb endpoint descriptor ABI.
+struct UsbEndpointDescriptor {
+    std::uint8_t bLength;
+    std::uint8_t bDescriptorType;
+    std::uint8_t bEndpointAddress;
+    std::uint8_t bmAttributes;
+    std::uint16_t wMaxPacketSize;
+    std::uint8_t bInterval;
+    std::uint8_t bRefresh;
+    std::uint8_t bSynchAddress;
+    const unsigned char* extra;
+    int extra_length;
+};
 
 // Fail closed: raw writes stay disabled until PS4 automounter ownership is verified.
 constexpr bool kRawSectorWritesEnabled = false;
@@ -261,7 +278,7 @@ bool UsbMassStorage::enumerate_devices(
 
                 bool in_ep = false, out_ep = false;
                 for (std::uint8_t e = 0; e < setting.bNumEndpoints; ++e) {
-                    const auto& endpoint = setting.endpoint[e];
+                    const auto& endpoint = reinterpret_cast<const UsbEndpointDescriptor*>(setting.endpoint)[e];
                     if ((endpoint.bmAttributes & 0x03) != 0x02) continue;
                     if (endpoint.bEndpointAddress & 0x80) in_ep = true;
                     else out_ep = true;
