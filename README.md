@@ -33,7 +33,7 @@ These are project goals, not claims that the features are already implemented.
 | USB identity query | USB descriptors and SCSI INQUIRY added |
 | Connection/identity re-check | Added before sector I/O; not hardware-validated |
 | BOT reset and endpoint-halt recovery | Implemented; not hardware-validated |
-| Automounter coordination | Not implemented; safety blocker |
+| Automounter device matching and unmap request | Implemented in backend; PS4 runtime behavior not hardware-validated |
 | Raw sector writes | Deliberately disabled until automounter coordination is verified |
 | Multi-LUN support | LUN 0 only |
 | PS4 USB transport build/test | Not yet verified with OpenOrbis or on console |
@@ -52,7 +52,7 @@ These are project goals, not claims that the features are already implemented.
 - `tests/usb_identity_test.cpp` — host-side USB selection identity tests.
 - `.github/workflows/ci.yml` — compiles and runs both host test programs on GitHub Actions.
 
-The USB transport remains experimental. Device enumeration and selection are implemented in the backend, but there is no GUI yet. Raw sector writes are deliberately blocked in code until a verified PS4 automounter ownership/exclusivity mechanism is available. The PS4 automatically attempts to mount inserted USB storage, so safe coordination with the system automounter is still unresolved; an interface claim alone is not proof that the device is unmounted or exclusively owned. The OpenOrbis SDK exposes low-level USB functions, but the available public declarations do not provide a verified mount/unmount or automounter-coordination contract for this application. `sceUsbdClaimInterface` is not treated as proof that the system automounter has released the device. Raw sector writes are hard-disabled in the backend until that issue is resolved. The host CI tests identity comparison and partition logic only. A separate OpenOrbis workflow compiles the PS4 USB transport against the SDK headers; that compile check does not exercise the transport or verify automounter behavior on a console.
+The USB transport remains experimental. Device enumeration and selection are implemented in the backend, but there is no GUI yet. The backend now dynamically loads `libSceUsbStorage` and `libSceAutoMounterClient`, initializes both services, enumerates their device records, matches the selected USB device by VID/PID and serial number, rejects ambiguous matches, obtains the automounter-reported device path, and requests an unmap through `sceUsbStorageRequestUnmap`. The PS4 API declarations are resolved dynamically because the OpenOrbis SDK exposes untyped placeholders for these exports. The unmap path and ABI are based on public PS4 homebrew declarations and still require validation on the target console. `sceUsbdClaimInterface` alone is not treated as proof of exclusive access. Raw sector writes remain hard-disabled until the complete unmount-and-write sequence has been tested on real PS4 hardware. The host CI tests identity comparison and partition logic only. A separate OpenOrbis workflow compiles the PS4 USB transport against the SDK headers; that compile check does not exercise the automounter APIs or prove their runtime behavior.
 
 ## Build and run the current host tests
 
@@ -78,7 +78,7 @@ These tests cover partition layout and USB identity matching only. They do **not
 Work is planned in the following order:
 
 1. **Stabilize the partition engine** — improve GPT metadata and GUID handling, validate labels and boundaries, and expand regression tests.
-2. **Complete USB device management** — enumeration, explicit selection, identity re-checks, and initial BOT recovery are implemented. Automounter coordination, broader SCSI/LUN support, OpenOrbis compilation, and real-device validation remain outstanding.
+2. **Complete USB device management** — enumeration, explicit selection, identity re-checks, and initial BOT recovery are implemented. Automounter device matching and unmap integration are implemented but not hardware-validated; broader SCSI/LUN support and real-device validation remain outstanding.
 3. **Implement filesystem formatting** — integrate a suitable FAT32 formatter and evaluate exFAT implementation and licensing requirements.
 4. **Build the PS4 GUI** — create the Rufus-inspired device, partition, filesystem, label, cluster-size, confirmation, progress, and log interface.
 5. **Integrate the PS4 application** — connect the GUI and formatting components using the OpenOrbis toolchain.
