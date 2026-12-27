@@ -1,0 +1,31 @@
+name: OpenOrbis USB Backend Compile
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "src/usb/**"
+      - ".github/workflows/openorbis-compile.yml"
+  pull_request:
+    paths:
+      - "src/usb/**"
+      - ".github/workflows/openorbis-compile.yml"
+  workflow_dispatch:
+
+jobs:
+  compile-usb-transport:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile USB transport for the PS4 target
+        uses: OpenOrbis/toolchain-action@main
+        with:
+          version: v0.5.4
+          command: >-
+            clang++ -target x86_64-scei-ps4 -std=c++17 -Wall -Wextra
+            -I /lib/OpenOrbisSDK/include
+            -I /lib/OpenOrbisSDK/include/orbis/_types
+            -Isrc
+            -c src/usb/msc_transport.cpp
+            -o /tmp/msc_transport.o
+            && test -s /tmp/msc_transport.o
