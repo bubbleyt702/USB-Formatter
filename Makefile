@@ -1,4 +1,5 @@
 TITLE       := USB-Formatter Phase 2 Diagnostics
+# Native diagnostic PKG build; sector writes remain disabled in the backend.
 VERSION     := 0.1
 TITLE_ID    := UFRM00001
 CONTENT_ID  := IV0000-UFRM00001_00-USBFORMATDIAG000
