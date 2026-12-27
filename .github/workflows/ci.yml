@@ -16,5 +16,11 @@ jobs:
           g++ -std=c++17 -Wall -Wextra -Werror -Isrc \
             src/partition_layout.cpp tests/partition_layout_test.cpp \
             -o partition_layout_test
-      - name: Run tests
+      - name: Run partition tests
         run: ./partition_layout_test
+      - name: Compile USB identity tests
+        run: |
+          g++ -std=c++17 -Wall -Wextra -Werror -Isrc \
+            tests/usb_identity_test.cpp -o usb_identity_test
+      - name: Run USB identity tests
+        run: ./usb_identity_test
