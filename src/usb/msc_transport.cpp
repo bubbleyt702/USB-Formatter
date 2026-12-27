@@ -5,6 +5,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <utility>
 
 #include <orbis/Usbd.h>
 #include <orbis/Sysmodule.h>
