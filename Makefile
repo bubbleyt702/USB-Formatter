@@ -7,7 +7,8 @@ CONTENT_ID  := IV0000-UFRM00001_00-USBFORMATDIAG000
 TOOLCHAIN   := $(OO_PS4_TOOLCHAIN)
 CDIR        := linux
 BUILD       := build/ps4
-LIBS        := -lc -lkernel -lc++ -lSceUsbd -lSceSysmodule -lSceMsgDialog -lSceCommonDialogCXXFLAGS := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -nostdinc++ \
+LIBS        := -lc -lkernel -lc++ -lSceUsbd -lSceSysmodule -lSceMsgDialog -lSceCommonDialog
+CXXFLAGS    := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -nostdinc++ \
 -isysroot $(TOOLCHAIN) \
 -isystem $(TOOLCHAIN)/include/c++/v1 \
 -isystem $(TOOLCHAIN)/include \
