@@ -34,6 +34,7 @@ These are project goals, not claims that the features are already implemented.
 | Connection/identity re-check | Added before sector I/O; not hardware-validated |
 | BOT reset and endpoint-halt recovery | Implemented; not hardware-validated |
 | Automounter coordination | Not implemented; safety blocker |
+| Raw sector writes | Deliberately disabled until automounter coordination is verified |
 | Multi-LUN support | LUN 0 only |
 | PS4 USB transport build/test | Not yet verified with OpenOrbis or on console |
 | FAT32 filesystem creation | Not implemented |
@@ -51,7 +52,7 @@ These are project goals, not claims that the features are already implemented.
 - `tests/usb_identity_test.cpp` — host-side USB selection identity tests.
 - `.github/workflows/ci.yml` — compiles and runs both host test programs on GitHub Actions.
 
-The USB transport remains experimental. Device enumeration and selection are implemented in the backend, but there is no GUI yet. The PS4 automatically attempts to mount inserted USB storage, so safe coordination with the system automounter is still unresolved; an interface claim alone is not proof that the device is unmounted or exclusively owned. The OpenOrbis SDK exposes USB storage-related module names, but the available public declarations do not provide a verified mount/unmount contract for this application. Do not use sector writes until that issue is resolved. The host CI tests identity comparison and partition logic only; it does not compile or exercise the PS4 USB transport.
+The USB transport remains experimental. Device enumeration and selection are implemented in the backend, but there is no GUI yet. Raw sector writes are deliberately blocked in code until a verified PS4 automounter ownership/exclusivity mechanism is available. The PS4 automatically attempts to mount inserted USB storage, so safe coordination with the system automounter is still unresolved; an interface claim alone is not proof that the device is unmounted or exclusively owned. The OpenOrbis SDK exposes low-level USB functions, but the available public declarations do not provide a verified mount/unmount or automounter-coordination contract for this application. `sceUsbdClaimInterface` is not treated as proof that the system automounter has released the device. Raw sector writes are hard-disabled in the backend until that issue is resolved. The host CI tests identity comparison and partition logic only. A separate OpenOrbis workflow compiles the PS4 USB transport against the SDK headers; that compile check does not exercise the transport or verify automounter behavior on a console.
 
 ## Build and run the current host tests
 
