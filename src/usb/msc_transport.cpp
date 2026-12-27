@@ -115,20 +115,24 @@ struct SceAutoMounterClientUsbDeviceInfo {
     std::uint32_t fsFormatType;
     std::uint32_t fsMountStatus;
 };
+using UsbStorageInit = int (*)(void*);
 using UsbStorageGetDeviceList = int (*)(std::uint32_t*, std::int32_t*);
 using UsbStorageGetDeviceInfo = int (*)(std::uint32_t, SceUsbStorageDeviceInfo*);
 using UsbStorageRequestUnmap = int (*)(std::uint32_t, const char*, const void*, std::size_t);
+using AutoMounterInit = int (*)(std::uint64_t*);
 using AutoMounterGetUsbDeviceList = int (*)(char (*)[64], int*);
 using AutoMounterGetUsbDeviceInfo = int (*)(const char*, SceAutoMounterClientUsbDeviceInfo*);
 
 struct UsbStorageApi {
     std::int32_t module_handle{-1};
+    UsbStorageInit init{nullptr};
     UsbStorageGetDeviceList get_device_list{nullptr};
     UsbStorageGetDeviceInfo get_device_info{nullptr};
     UsbStorageRequestUnmap request_unmap{nullptr};
 };
 struct AutoMounterApi {
     std::int32_t module_handle{-1};
+    AutoMounterInit init{nullptr};
     AutoMounterGetUsbDeviceList get_device_list{nullptr};
     AutoMounterGetUsbDeviceInfo get_device_info{nullptr};
 };
@@ -153,6 +157,8 @@ bool load_usb_storage_api(UsbStorageApi& api, std::string& error) {
     }
     api.module_handle = static_cast<std::int32_t>(handle);
     void* symbol = nullptr;
+    if (!resolve_symbol(api.module_handle, "sceUsbStorageInit", &symbol, error)) return false;
+    api.init = reinterpret_cast<UsbStorageInit>(symbol);
     if (!resolve_symbol(api.module_handle, "sceUsbStorageGetDeviceList", &symbol, error)) return false;
     api.get_device_list = reinterpret_cast<UsbStorageGetDeviceList>(symbol);
     if (!resolve_symbol(api.module_handle, "sceUsbStorageGetDeviceInfo", &symbol, error)) return false;
@@ -172,6 +178,8 @@ bool load_automounter_api(AutoMounterApi& api, std::string& error) {
     }
     api.module_handle = static_cast<std::int32_t>(handle);
     void* symbol = nullptr;
+    if (!resolve_symbol(api.module_handle, "sceAutoMounterClientInit", &symbol, error)) return false;
+    api.init = reinterpret_cast<AutoMounterInit>(symbol);
     if (!resolve_symbol(api.module_handle, "sceAutoMounterClientGetUsbDeviceList", &symbol, error)) return false;
     api.get_device_list = reinterpret_cast<AutoMounterGetUsbDeviceList>(symbol);
     if (!resolve_symbol(api.module_handle, "sceAutoMounterClientGetUsbDeviceInfo", &symbol, error)) return false;
@@ -621,6 +629,23 @@ bool UsbMassStorage::unmount_from_automounter(std::string& error) {
     if (!load_usb_storage_api(storage_api, error) ||
         !load_automounter_api(automounter_api, error))
         return false;
+    static bool storage_initialized = false;
+    static bool automounter_initialized = false;
+    if (!storage_initialized) {
+        if (storage_api.init(nullptr) < 0) {
+            error = "libSceUsbStorage initialization failed.";
+            return false;
+        }
+        storage_initialized = true;
+    }
+    if (!automounter_initialized) {
+        std::uint64_t init_parameter = 0;
+        if (automounter_api.init(&init_parameter) < 0) {
+            error = "libSceAutoMounterClient initialization failed.";
+            return false;
+        }
+        automounter_initialized = true;
+    }
 
     // Use bounded, caller-owned buffers. A count outside the supplied capacity
     // is rejected rather than trusting a system service to size our arrays.
