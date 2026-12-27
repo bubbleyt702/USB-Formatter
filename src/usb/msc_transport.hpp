@@ -48,6 +48,9 @@ public:
     bool is_open() const;
     bool check_connected(std::string& error) const;
     bool revalidate_identity(std::string& error) const;
+    // Match this USB device to libSceUsbStorage and request automounter unmap.
+    // Raw writes remain disabled until this path is validated on a real PS4.
+    bool unmount_from_automounter(std::string& error);
     const UsbMassStorageInfo& info() const;
 
     bool read_sectors(std::uint64_t lba, std::uint32_t count,
