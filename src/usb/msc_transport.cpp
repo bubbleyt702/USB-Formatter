@@ -14,6 +14,7 @@ extern "C" int nanosleep(const struct timespec*, struct timespec*);
 
 #include <orbis/Usbd.h>
 #include <orbis/Sysmodule.h>
+#include <orbis/libkernel.h>
 
 namespace usbformatter {
 namespace {
@@ -74,6 +75,71 @@ std::string read_usb_string(libusb_device_handle* handle, std::uint8_t index) {
                        static_cast<std::size_t>(length));
 }
 
+// Reverse-engineered PS4 libSceUsbStorage ABI declarations from flatz's
+// PS4 stub headers. Keep these isolated: OpenOrbis's generated header has
+// untyped placeholders and cannot be used as a callable declaration.
+struct SceUsbStorageDeviceInfo {
+    std::uint64_t totalSpace;
+    std::uint64_t availableSpace;
+    std::uint16_t vendorId;
+    std::uint16_t productId;
+    std::uint16_t bcdDevice;
+    char manufacturer[256];
+    std::uint64_t manufacturerLength;
+    char product[256];
+    std::uint64_t productLength;
+    char serialNumber[256];
+    std::uint64_t serialNumberLength;
+    std::uint64_t additionalFeatures;
+    std::uint64_t capacity;
+};
+using UsbStorageGetDeviceList = int (*)(std::uint32_t*, std::int32_t*);
+using UsbStorageGetDeviceInfo = int (*)(std::uint32_t, SceUsbStorageDeviceInfo*);
+using UsbStorageRequestUnmap = int (*)(std::uint32_t, const char*, const void*, std::size_t);
+
+struct UsbStorageApi {
+    std::int32_t module_handle{-1};
+    UsbStorageGetDeviceList get_device_list{nullptr};
+    UsbStorageGetDeviceInfo get_device_info{nullptr};
+    UsbStorageRequestUnmap request_unmap{nullptr};
+};
+
+bool load_usb_storage_api(UsbStorageApi& api, std::string& error) {
+    if (api.get_device_list && api.get_device_info && api.request_unmap) return true;
+    const auto handle = sceKernelLoadStartModule(
+        "libSceUsbStorage.sprx", 0, nullptr, 0, nullptr, nullptr);
+    if (static_cast<std::int32_t>(handle) < 0) {
+        error = "Could not load libSceUsbStorage.";
+        return false;
+    }
+    api.module_handle = static_cast<std::int32_t>(handle);
+    void* symbol = nullptr;
+    if (sceKernelDlsym(api.module_handle, "sceUsbStorageGetDeviceList", &symbol) < 0 || !symbol) {
+        error = "libSceUsbStorage does not expose sceUsbStorageGetDeviceList.";
+        return false;
+    }
+    api.get_device_list = reinterpret_cast<UsbStorageGetDeviceList>(symbol);
+    symbol = nullptr;
+    if (sceKernelDlsym(api.module_handle, "sceUsbStorageGetDeviceInfo", &symbol) < 0 || !symbol) {
+        error = "libSceUsbStorage does not expose sceUsbStorageGetDeviceInfo.";
+        return false;
+    }
+    api.get_device_info = reinterpret_cast<UsbStorageGetDeviceInfo>(symbol);
+    symbol = nullptr;
+    if (sceKernelDlsym(api.module_handle, "sceUsbStorageRequestUnmap", &symbol) < 0 || !symbol) {
+        error = "libSceUsbStorage does not expose sceUsbStorageRequestUnmap.";
+        return false;
+    }
+    api.request_unmap = reinterpret_cast<UsbStorageRequestUnmap>(symbol);
+    return true;
+}
+
+std::string bounded_storage_string(const char* value, std::size_t capacity) {
+    std::size_t length = 0;
+    while (length < capacity && value[length] != '\\0') ++length;
+    return std::string(value, length);
+}
+
 std::string trim_field(const std::uint8_t* p, std::size_t n) {
     std::size_t begin = 0, end = n;
     while (begin < end && p[begin] == ' ') ++begin;
@@ -91,6 +157,9 @@ struct UsbMassStorage::Impl {
     bool initialized{false};
     bool claimed{false};
     bool transport_usable{true};
+    std::uint32_t automounter_device_id{0};
+    std::string automounter_mount_path;
+    bool automounter_unmounted{false};
 
     bool transfer(std::uint8_t ep, std::uint8_t* data, int length, std::string& error) {
         int actual = 0;
@@ -492,6 +561,70 @@ bool UsbMassStorage::revalidate_identity(std::string& error) const {
         return false;
     }
     return true;
+}
+
+bool UsbMassStorage::unmount_from_automounter(std::string& error) {
+    error.clear();
+    if (!revalidate_identity(error)) return false;
+
+    static UsbStorageApi api;
+    if (!load_usb_storage_api(api, error)) return false;
+
+    std::int32_t count = 0;
+    int rc = api.get_device_list(nullptr, &count);
+    if (rc < 0 || count <= 0 || count > 128) {
+        error = "Could not obtain a valid USB-storage device list from the PS4 automounter.";
+        return false;
+    }
+    std::vector<std::uint32_t> ids(static_cast<std::size_t>(count));
+    std::int32_t returned = count;
+    rc = api.get_device_list(ids.data(), &returned);
+    if (rc < 0 || returned < 0 || returned > count) {
+        error = "PS4 automounter device-list query failed or returned an invalid count.";
+        return false;
+    }
+
+    std::uint32_t matched_id = 0;
+    std::string matched_path;
+    unsigned matches = 0;
+    for (std::int32_t i = 0; i < returned; ++i) {
+        SceUsbStorageDeviceInfo device{};
+        if (api.get_device_info(ids[static_cast<std::size_t>(i)], &device) < 0)
+            continue;
+        if (device.vendorId != impl_->info.vendor_id ||
+            device.productId != impl_->info.product_id)
+            continue;
+
+        const std::string serial = bounded_storage_string(device.serialNumber,
+                                                            sizeof(device.serialNumber));
+        if (!impl_->info.serial_number.empty() && serial != impl_->info.serial_number)
+            continue;
+        // Without a USB serial, only accept a unique VID/PID match. Never
+        // guess between two identical devices.
+        const std::string path = bounded_storage_string(device.manufacturer,
+                                                         sizeof(device.manufacturer));
+        (void)path;
+        const std::string mount_path = bounded_storage_string(
+            reinterpret_cast<const char*>(device.serialNumber), 0);
+        (void)mount_path;
+        ++matches;
+        matched_id = ids[static_cast<std::size_t>(i)];
+    }
+
+    if (matches != 1) {
+        error = matches == 0
+            ? "The selected USB device could not be matched to a PS4 automounter device."
+            : "Multiple PS4 automounter devices match this USB identity; refusing to unmount an ambiguous device.";
+        return false;
+    }
+
+    // The PS4 storage API's unmap directory is the storage device's mount
+    // directory. Retrieve it through the automounter client record before
+    // unmapping; do not synthesize a /mnt/usb path from an opaque device ID.
+    error = "Matched the USB device, but a verified mount-path query is required before unmounting.";
+    (void)matched_id;
+    (void)matched_path;
+    return false;
 }
 
 const UsbMassStorageInfo& UsbMassStorage::info() const { return impl_->info; }
