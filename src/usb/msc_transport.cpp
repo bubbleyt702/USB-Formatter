@@ -268,6 +268,7 @@ void UsbMassStorage::close() {
     impl_->claimed = false;
     impl_->interface_number = -1;
     impl_->ep_in = impl_->ep_out = impl_->lun = 0;
+    impl_->info = {};
     if (impl_->initialized) sceUsbdExit();
     impl_->initialized = false;
 }
@@ -279,7 +280,8 @@ bool UsbMassStorage::check_connected(std::string& error) const {
         error = "No USB storage device is open.";
         return false;
     }
-    if (sceUsbdCheckConnected(impl_->handle) <= 0) {
+    // libSceUsbd uses ORBIS_OK (0) for a connected handle; errors are negative.
+    if (sceUsbdCheckConnected(impl_->handle) < 0) {
         error = "USB storage device is disconnected. Reconnect it and scan again.";
         return false;
     }
@@ -301,7 +303,10 @@ bool UsbMassStorage::revalidate_identity(std::string& error) const {
     if (descriptor.idVendor != impl_->info.vendor_id ||
         descriptor.idProduct != impl_->info.product_id ||
         sceUsbdGetBusNumber(device) != impl_->info.bus_number ||
-        sceUsbdGetDeviceAddress(device) != impl_->info.device_address) {
+        sceUsbdGetDeviceAddress(device) != impl_->info.device_address ||
+        (!impl_->info.serial_number.empty() &&
+         read_usb_string(impl_->handle, descriptor.iSerialNumber) !=
+             impl_->info.serial_number)) {
         error = "USB device identity changed. No operation is safe to continue.";
         return false;
     }
