@@ -8,7 +8,7 @@ TOOLCHAIN   := $(OO_PS4_TOOLCHAIN)
 CDIR        := linux
 BUILD       := build/ps4
 LIBS        := -lc -lkernel -lc++ -lSceUsbd -lSceSysmodule -lSceMsgDialog -lSceCommonDialog
-CXXFLAGS    := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -nostdinc++ -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include/c++/v1 -isystem $(TOOLCHAIN)/include -I $(TOOLCHAIN)/include/orbis/_types -I src -std=c++17 -D_GNU_SOURCE -U__FreeBSD__ -Wall -Wextra
+CXXFLAGS    := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -nostdinc++ -isysroot $(TOOLCHAIN) -isystem $(TOOLCHAIN)/include/c++/v1 -isystem $(TOOLCHAIN)/include -I $(TOOLCHAIN)/include/orbis/_types -I src -include stdlib.h -include pthread.h -std=c++17 -D_GNU_SOURCE -D_POSIX_C_SOURCE=200112L -U__FreeBSD__ -Wall -Wextra
 LDFLAGS     := -m elf_x86_64 -pie --script $(TOOLCHAIN)/link.x --eh-frame-hdr -L$(TOOLCHAIN)/lib $(LIBS) $(TOOLCHAIN)/lib/crt1.o
 
 .PHONY: all clean
