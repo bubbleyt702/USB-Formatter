@@ -77,7 +77,7 @@ int main() {
     invalid.start_lba = 33;
     assert(!build_partition_layout(invalid).ok);
     invalid.start_lba = 2048;
-    invalid.label = std::string("bad\\xff", 4);
+    invalid.label = std::string("bad\xff", 4);
     assert(!build_partition_layout(invalid).ok);
 
     std::cout << "partition layout tests passed\n";
