@@ -36,6 +36,11 @@ jobs:
           tar -xzf /tmp/openorbis-sdk.tar.gz -C "$HOME/OpenOrbisSDK"
           echo "OO_PS4_TOOLCHAIN=$HOME/OpenOrbisSDK" >> "$GITHUB_ENV"
 
+      - name: Install LLVM compatibility library
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes libtinfo5
+
       - name: Compile USB transport for PS4 target
         shell: bash
         run: |
