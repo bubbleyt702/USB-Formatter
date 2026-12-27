@@ -8,14 +8,15 @@ TOOLCHAIN   := $(OO_PS4_TOOLCHAIN)
 CDIR        := linux
 BUILD       := build/ps4
 LIBS        := -lc -lkernel -lc++ -lSceUsbd -lSceSysmodule -lSceMsgDialog -lSceCommonDialog
+# Runtime files every PKG needs, copied from the SDK at build time.
+RUNTIME     := sce_sys/about/right.sprx sce_module/libc.prx sce_module/libSceFios2.prx
 CXXFLAGS    := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -nostdinc++ \
 -isysroot $(TOOLCHAIN) \
 -isystem $(TOOLCHAIN)/include/c++/v1 \
 -isystem $(TOOLCHAIN)/include \
--I $(TOOLCHAIN)/include/orbis/_types \
+-idirafter $(TOOLCHAIN)/include/orbis/_types \
 -I src \
 -include stdlib.h \
--D_LIBCPP_HAS_NO_THREADS \
 -std=c++17 \
 -D_GNU_SOURCE \
 -U__FreeBSD__ \
@@ -54,11 +55,15 @@ sce_sys/param.sfo: Makefile
 sce_sys/icon0.png:
 	python3 tools/make_icon.py $@
 
-pkg.gp4: eboot.bin sce_sys/param.sfo sce_sys/icon0.png
+$(RUNTIME):
+	mkdir -p $(@D)
+	cp "$$(find $(TOOLCHAIN) -name $(@F) -print -quit)" $@
+
+pkg.gp4: eboot.bin sce_sys/param.sfo sce_sys/icon0.png $(RUNTIME)
 	$(TOOLCHAIN)/bin/$(CDIR)/create-gp4 -out $@ --content-id=$(CONTENT_ID) --files "$^"
 
 $(CONTENT_ID).pkg: pkg.gp4
 	$(TOOLCHAIN)/bin/$(CDIR)/PkgTool.Core pkg_build $< .
 
 clean:
-	rm -rf $(BUILD) eboot.bin pkg.gp4 $(CONTENT_ID).pkg sce_sys/param.sfo sce_sys/icon0.png
+	rm -rf $(BUILD) eboot.bin pkg.gp4 $(CONTENT_ID).pkg sce_sys/param.sfo sce_sys/icon0.png $(RUNTIME)
