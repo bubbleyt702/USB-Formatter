@@ -49,5 +49,14 @@ jobs:
         run: |
           set -euo pipefail
           clang++-18 --version
-          clang++-18 --target=x86_64-pc-freebsd12-elf -fPIC -nostdinc++ -isystem "$OO_PS4_TOOLCHAIN/include/c++/v1" -isysroot "$OO_PS4_TOOLCHAIN" -std=c++17 -Wall -Wextra -I "$OO_PS4_TOOLCHAIN/include" -I "$OO_PS4_TOOLCHAIN/include/orbis/_types" -Isrc -c src/usb/msc_transport.cpp -o /tmp/msc_transport.o
-          test -s /tmp/msc_transport.o
+          mkdir -p build/openorbis
+          clang++-18 --target=x86_64-pc-freebsd12-elf -fPIC -nostdinc++ -isystem "$OO_PS4_TOOLCHAIN/include/c++/v1" -isysroot "$OO_PS4_TOOLCHAIN" -std=c++17 -Wall -Wextra -I "$OO_PS4_TOOLCHAIN/include" -I "$OO_PS4_TOOLCHAIN/include/orbis/_types" -Isrc -c src/usb/msc_transport.cpp -o build/openorbis/msc_transport.o
+          test -s build/openorbis/msc_transport.o
+
+      - name: Upload compiled USB backend artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: usb-formatter-openorbis-backend-\${{ github.sha }}
+          path: build/openorbis/msc_transport.o
+          if-no-files-found: error
+          retention-days: 14
